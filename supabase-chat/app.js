@@ -68,7 +68,7 @@
   };
   const baseUrl = () => location.href.split('#')[0].split('?')[0];
   const inviteLink = (id, code) => baseUrl() + '#/invite/' + id + '/' + code;
-  const URL_RE = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
+  const URL_RE = /https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]]/g;
   const mentionify = t => esc(t).replace(/(^|[^a-zA-Z0-9_.@\/])@([A-Za-z0-9][A-Za-z0-9_.-]*)/g, '$1<span class="at">@$2</span>');
   const linkify = s => {
     const str = String(s == null ? '' : s); let out = '', i = 0;
@@ -359,6 +359,7 @@
     }, 250);
   }
   function roomError(e) {
+    if (e.status === 403 && !/dikeluarkan/.test(e.message)) { toast(e.message); location.hash = '#/'; return; }
     if (e.status === 403) {
       $('kickedBar').textContent = e.message; $('kickedBar').hidden = false; setComposer(false);
       if (R && R.channel && sb) { sb.removeChannel(R.channel).catch(() => {}); R.channel = null; }

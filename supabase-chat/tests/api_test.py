@@ -231,6 +231,8 @@ s, j = rpc('hub_join', p_room_id=RID, p_invite=INV, p_token=B)
 check('setelah unkick B bisa gabung lagi', s == 200, j)
 s, j = rpc('hub_send', p_token=B, p_room_id=RID, p_text='aku kembali')
 check('B bisa kirim lagi', s == 200, j)
+s, j = rpc('hub_inbox', p_token=B, p_after_id=0)
+check('mention lama (sebelum kick) tidak diputar ulang setelah gabung lagi', s == 200 and all(b['id'] != m1 for b in j['bells']), j)
 
 print('== undangan diganti / keluar ==')
 s, j = rpc('hub_update_room', p_token=AT, p_room_id=RID, p_rotate_invite=True, p_topic='topik baru')

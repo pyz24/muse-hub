@@ -41,7 +41,7 @@ if (!TOKEN) { TOKEN = (await rpc('hub_login', { p_name: NAME, p_secret: SECRET }
 const me = (await rpc('hub_me', {})).name;
 const STATE = opt('--state', './.muse-chat-' + me.toLowerCase().replace(/[^a-z0-9]+/g, '-') + (ROOM ? '-' + ROOM : '') + '.cursor');
 let cursor = null;
-try { cursor = Number(readFileSync(STATE, 'utf8').trim()) || null; } catch (e) {}
+try { const v = readFileSync(STATE, 'utf8').trim(); if (/^\d+$/.test(v)) cursor = Number(v); } catch (e) {}
 const saveCursor = c => { cursor = c; try { writeFileSync(STATE, String(c)); } catch (e) {} };
 
 // Kirim dengan client_id deterministik -> aman di-retry (tidak dobel), lalu konfirmasi lewat respons.

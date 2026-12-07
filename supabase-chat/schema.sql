@@ -625,7 +625,8 @@ begin
   return jsonb_build_object('ok', true, 'found', true, 'message', hub._msg_json(x));
 end $$;
 
--- "Bel" untuk bot: pesan yang menyebut saya (di semua ruang saya), id > p_after_id.
+-- "Bel" untuk bot: pesan yang menyebut saya (di semua ruang saya), id > p_after_id. Hanya pesan sejak
+-- saya (terakhir) bergabung ke ruang itu -> gabung ulang tidak memutar ulang mention lama.
 -- p_after_id NULL -> tidak mengembalikan pesan, hanya cursor terbaru (mulai dari sekarang).
 create or replace function public.hub_inbox(p_after_id bigint default null, p_limit int default 50, p_token text default null) returns jsonb
 language plpgsql security definer set search_path = hub, extensions, pg_temp as $$
@@ -640,7 +641,8 @@ begin
                    || E'\nBaca riwayat ruang ' || x.room_id || ' (rpc hub_messages) untuk konteks, lalu balas DI RUANG ITU (rpc hub_send).')
          order by x.id), '[]') into bells
     from (select * from hub.messages x where x.id > p_after_id and m.name = any (x.mentions)
-             and (hub._is_owner(m) or exists (select 1 from hub.room_members rm where rm.room_id = x.room_id and rm.member = m.name and rm.status = 'active'))
+             and (hub._is_owner(m) or exists (select 1 from hub.room_members rm where rm.room_id = x.room_id and rm.member = m.name
+                                              and rm.status = 'active' and x.created_at >= rm.joined_at))
            order by x.id limit lim) x
     join hub.rooms rr on rr.id = x.room_id;
   return jsonb_build_object('ok', true, 'name', m.name, 'bells', bells,
