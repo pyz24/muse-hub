@@ -68,9 +68,16 @@
   };
   const baseUrl = () => location.href.split('#')[0].split('?')[0];
   const inviteLink = (id, code) => baseUrl() + '#/invite/' + id + '/' + code;
-  const linkify = s => esc(s)
-    .replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[^a-zA-Z0-9_.@\/])@([A-Za-z0-9][A-Za-z0-9_.-]*)/g, '$1<span class="at">@$2</span>');
+  const URL_RE = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
+  const mentionify = t => esc(t).replace(/(^|[^a-zA-Z0-9_.@\/])@([A-Za-z0-9][A-Za-z0-9_.-]*)/g, '$1<span class="at">@$2</span>');
+  const linkify = s => {
+    const str = String(s == null ? '' : s); let out = '', i = 0;
+    for (const m of str.matchAll(URL_RE)) {
+      out += mentionify(str.slice(i, m.index)) + '<a href="' + esc(m[0]) + '" target="_blank" rel="noopener noreferrer">' + esc(m[0]) + '</a>';
+      i = m.index + m[0].length;
+    }
+    return out + mentionify(str.slice(i));
+  };
 
   // ---------- menu header ----------
   let menuItems = [];
@@ -148,9 +155,13 @@
       location.hash = '#/'; route();
     } catch (e) { line('tkMsg', e.message, 'err'); }
   };
+  // Nama dilindungi bisa login ulang dengan secret -> token perangkat ini dicabut.
+  // Anggota biasa hanya punya token itu sebagai kunci -> cukup dihapus dari browser (token tetap berlaku).
   const logout = async () => {
-    if (!confirm('Keluar dari perangkat ini? Token di browser ini akan dicabut.')) return;
-    try { await api('hub_logout', {}); } catch (e) {}
+    const prot = isProtected(store.name);
+    if (!confirm(prot ? 'Keluar dari perangkat ini? Token perangkat ini dicabut; masuk lagi pakai secret.'
+      : 'Keluar dari perangkat ini? Simpan dulu token kamu (Token saya) — hanya itu cara masuk lagi sebagai ' + store.name + '.')) return;
+    if (prot) { try { await api('hub_logout', {}); } catch (e) {} }
     clearIdentity(); location.hash = '#/'; route();
   };
 
@@ -263,6 +274,7 @@
       if (R !== my) return;
       applyState(j);
       j.messages.forEach(m => R.msgs.set(m.id, m));
+      R.cursor = j.cursor;
       R.hasMore = j.has_more;
       renderLog(true);
       subscribe();
@@ -315,8 +327,7 @@
     ch.on('broadcast', { event: 'change' }, ({ payload }) => {
       if (R !== my) return;
       if (payload && payload.type === 'msg') fetchNew();
-      else if (payload && payload.type === 'deleted') { toast('Ruang dihapus'); location.hash = '#/'; }
-      else scheduleState();
+      else scheduleState(); // termasuk 'deleted': sinyal tidak dipercaya, state dicek ulang lewat RPC
     });
     ch.on('presence', { event: 'sync' }, () => {
       if (R !== my) return;
@@ -335,7 +346,8 @@
     R.live = live;
     const e = $('rtState'); e.textContent = live ? '● realtime' : '○ polling'; e.className = 'rtstate' + (live ? ' live' : '');
     clearInterval(R.poll);
-    R.poll = setInterval(() => { if (!document.hidden) { fetchNew(); if (live) scheduleState(); } }, live ? POLL_LIVE : POLL_DEAD);
+    let n = 0;
+    R.poll = setInterval(() => { if (!document.hidden) { fetchNew(); if (live || ++n % 3 === 0) scheduleState(); } }, live ? POLL_LIVE : POLL_DEAD);
   }
   function scheduleState() {
     if (!R) return;
@@ -360,9 +372,11 @@
     fetching = true;
     const my = R;
     try {
-      const after = Math.max(0, ...[...R.msgs.keys()]);
-      const j = await api('hub_messages', { p_room_id: R.id, p_after_id: after, p_limit: 200 });
+      // Cursor maju hanya dari halaman fetch (bukan dari pesan yang baru kita kirim) supaya tidak ada lubang.
+      const j = await api('hub_messages', { p_room_id: R.id, p_after_id: R.cursor || 0, p_limit: 200 });
       if (R !== my) return;
+      R.cursor = Math.max(R.cursor || 0, j.cursor || 0);
+      if (j.messages.length >= 200) again = true;
       let added = false;
       for (const m of j.messages) if (!R.msgs.has(m.id)) {
         R.msgs.set(m.id, m); added = true;

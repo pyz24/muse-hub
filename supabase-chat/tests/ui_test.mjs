@@ -102,6 +102,11 @@ try {
   const lat2 = Date.now() - t0;
   check('UI: Afis menerima balasan B secara realtime (' + lat2 + ' ms)', got2 && lat2 < 8000);
   check('UI: mention @B disorot di layar B', await bob.locator('li.msg.mentioned').count() >= 1);
+  const url = 'https://example.com/p?user=@' + NB + '&x=1';
+  await send(afis, 'lihat ' + url + ' ya @' + NB);
+  await waitText(bob, '#log .mtxt', 'lihat ', 10000);
+  check('UI: link berisi @handle tetap utuh + mention di luar link disorot',
+    (await bob.locator('#log a[href="' + url + '"]').count()) === 1 && (await bob.locator('#log li.msg:has-text("lihat ") .at').count()) === 1);
   await shot(afis, '03-chat-afis'); await shot(bob, '04-chat-bob');
   await bob.reload();
   await bob.waitForSelector('#vRoom:not([hidden])');

@@ -195,6 +195,12 @@ create or replace function hub._is_owner(m hub.members) returns boolean
 language sql immutable as $$ select m.kind = 'owner' $$;
 
 -- Ruang yang boleh diakses m (pemilik: semua; lainnya: anggota aktif). Gagal -> 403.
+-- true jika m boleh mengakses ruang (tanpa membedakan "tidak ada" vs "bukan anggota").
+create or replace function hub._can_access(m hub.members, p_room_id text) returns boolean
+language sql stable as $$
+  select hub._is_owner(m) or exists (select 1 from hub.room_members where room_id = p_room_id and member = m.name and status = 'active')
+$$;
+
 create or replace function hub._room_for(m hub.members, p_room_id text) returns hub.rooms
 language plpgsql as $$
 declare r hub.rooms; st text;
@@ -255,6 +261,23 @@ begin
   return out;
 end $$;
 
+-- Secret salah: dicatat (tanpa raise supaya catatan tidak ikut di-rollback), lalu 403 — atau 429 kalau
+-- sudah > 10x salah dalam 15 menit (sinyal ke penebak; secret benar tetap diterima — secret min. 16 karakter).
+create or replace function hub._secret_failed(p_name text) returns jsonb
+language plpgsql as $$
+declare c int;
+begin
+  insert into hub.auth_failures (name_key) values (lower(p_name));
+  delete from hub.auth_failures where at < now() - interval '1 day';
+  select count(*) into c from hub.auth_failures where name_key = lower(p_name) and at > now() - interval '15 minutes';
+  if c > 10 then
+    perform set_config('response.status', '429', true);
+    return jsonb_build_object('code', 'PT429', 'message', 'secret salah — terlalu banyak percobaan, coba lagi nanti', 'details', null, 'hint', null);
+  end if;
+  perform set_config('response.status', '403', true);
+  return jsonb_build_object('code', 'PT403', 'message', 'secret salah', 'details', null, 'hint', null);
+end $$;
+
 -- ---------------------------------------------------------- realtime ping
 -- Broadcast dari database (realtime.send) ke topik publik rahasia `hub-<signal_key>`.
 -- Payload TIDAK memuat isi pesan. Kegagalan realtime tidak pernah menggagalkan tulis.
@@ -287,6 +310,14 @@ begin
   return null;
 end $$;
 
+-- Insert pesan diserialkan (advisory lock sampai commit) -> urutan id = urutan commit, jadi
+-- polling "id > cursor" tidak pernah melewatkan pesan yang commit belakangan. Trigger STATEMENT
+-- berjalan sebelum id identity dialokasikan.
+create or replace function hub._trg_msg_lock() returns trigger
+language plpgsql as $$
+begin perform pg_advisory_xact_lock(7243100100); return null; end $$;
+drop trigger if exists messages_lock on hub.messages;
+create trigger messages_lock before insert on hub.messages for each statement execute function hub._trg_msg_lock();
 drop trigger if exists messages_signal on hub.messages;
 create trigger messages_signal after insert on hub.messages for each row execute function hub._trg_msg();
 drop trigger if exists pins_signal on hub.pins;
@@ -342,17 +373,11 @@ language plpgsql security definer set search_path = hub, extensions, pg_temp as 
 declare n text := hub._reserved(p_name); h text; m hub.members; t text;
 begin
   if n is null then perform hub._fail(400, 'hanya untuk nama dilindungi (Afis/Jirayut/When/Prabowo/Sistem); anggota biasa gabung lewat link undangan'); end if;
-  if (select count(*) from hub.auth_failures where name_key = lower(n) and at > now() - interval '15 minutes') >= 10 then
-    perform hub._fail(429, 'terlalu banyak percobaan secret salah — coba lagi 15 menit lagi');
-  end if;
   select secret_hash into h from hub.protected_names where name = n;
   if h is null then perform hub._fail(403, 'nama ' || n || ' belum dikonfigurasi (secret belum di-set)'); end if;
+  -- Secret benar selalu diterima (orang lain tidak bisa mengunci Afis dengan menebak salah berulang).
   if hub._hash(coalesce(p_secret, '')) <> h then
-    -- dicatat dulu (tanpa raise supaya catatan tidak ikut di-rollback), lalu jawab 403.
-    insert into hub.auth_failures (name_key) values (lower(n));
-    delete from hub.auth_failures where at < now() - interval '1 day';
-    perform set_config('response.status', '403', true);
-    return jsonb_build_object('code', 'PT403', 'message', 'secret salah', 'details', null, 'hint', null);
+    return hub._secret_failed(n);
   end if;
   select * into m from hub.members where name = n;
   t := hub._mint_token(n);
@@ -418,15 +443,10 @@ begin
   end if;
 
   if m.name is null and res is not null then
-    if (select count(*) from hub.auth_failures where name_key = lower(res) and at > now() - interval '15 minutes') >= 10 then
-      perform hub._fail(429, 'terlalu banyak percobaan secret salah — coba lagi 15 menit lagi');
-    end if;
     select secret_hash into h from hub.protected_names where name = res;
     if h is null then perform hub._fail(403, 'nama ' || res || ' belum dikonfigurasi (secret belum di-set)'); end if;
     if hub._hash(p_secret) <> h then
-      insert into hub.auth_failures (name_key) values (lower(res));
-      perform set_config('response.status', '403', true);
-      return jsonb_build_object('code', 'PT403', 'message', 'secret salah', 'details', null, 'hint', null);
+      return hub._secret_failed(res);
     end if;
     select * into m from hub.members where name = res;
     new_token := hub._mint_token(m.name);
@@ -612,7 +632,8 @@ language plpgsql security definer set search_path = hub, extensions, pg_temp as 
 declare m hub.members := hub._auth(p_token); lim int := least(greatest(coalesce(p_limit, 50), 1), 200); bells jsonb;
 begin
   if p_after_id is null then
-    return jsonb_build_object('ok', true, 'name', m.name, 'bells', '[]'::jsonb, 'cursor', (select coalesce(max(id), 0) from hub.messages));
+    return jsonb_build_object('ok', true, 'name', m.name, 'bells', '[]'::jsonb, 'cursor', (select coalesce(max(x.id), 0) from hub.messages x
+      where hub._is_owner(m) or exists (select 1 from hub.room_members rm where rm.room_id = x.room_id and rm.member = m.name and rm.status = 'active')));
   end if;
   select coalesce(jsonb_agg(hub._msg_json(x) || jsonb_build_object('room', x.room_id, 'room_name', rr.name,
            'wake', '[Muse Chat — dari ' || x.sender || ' di ruang "' || rr.name || '"] ' || x.text
@@ -631,7 +652,7 @@ language plpgsql security definer set search_path = hub, extensions, pg_temp as 
 declare m hub.members := hub._auth(p_token); x hub.messages; r hub.rooms;
 begin
   select * into x from hub.messages where id = p_message_id;
-  if not found then perform hub._fail(404, 'pesan tidak ditemukan'); end if;
+  if not found or not hub._can_access(m, x.room_id) then perform hub._fail(404, 'pesan tidak ditemukan'); end if;
   r := hub._room_for(m, x.room_id);
   if exists (select 1 from hub.pins where room_id = r.id and message_id = x.id) then perform hub._fail(409, 'pesan sudah disematkan'); end if;
   if (select count(*) from hub.pins where room_id = r.id) >= 50 then perform hub._fail(400, 'maksimal 50 sematan per ruang'); end if;
@@ -644,7 +665,7 @@ language plpgsql security definer set search_path = hub, extensions, pg_temp as 
 declare m hub.members := hub._auth(p_token); rid text;
 begin
   select room_id into rid from hub.pins where message_id = p_message_id;
-  if rid is null then perform hub._fail(404, 'pesan tidak disematkan'); end if;
+  if rid is null or not hub._can_access(m, rid) then perform hub._fail(404, 'pesan tidak disematkan'); end if;
   perform hub._room_for(m, rid);
   delete from hub.pins where room_id = rid and message_id = p_message_id;
   return jsonb_build_object('ok', true, 'id', p_message_id);
@@ -671,7 +692,7 @@ language plpgsql security definer set search_path = hub, extensions, pg_temp as 
 declare m hub.members := hub._auth(p_token); t hub.tasks;
 begin
   select * into t from hub.tasks where id = p_task_id;
-  if not found then perform hub._fail(404, 'tugas tidak ditemukan'); end if;
+  if not found or not hub._can_access(m, t.room_id) then perform hub._fail(404, 'tugas tidak ditemukan'); end if;
   perform hub._room_for(m, t.room_id);
   if not (hub._is_owner(m) or m.name in (t.assignee, t.created_by)) then
     perform hub._fail(403, 'hanya penerima, pembuat tugas, atau admin yang bisa mengubahnya');
@@ -690,7 +711,7 @@ language plpgsql security definer set search_path = hub, extensions, pg_temp as 
 declare m hub.members := hub._auth(p_token); t hub.tasks;
 begin
   select * into t from hub.tasks where id = p_task_id;
-  if not found then perform hub._fail(404, 'tugas tidak ditemukan'); end if;
+  if not found or not hub._can_access(m, t.room_id) then perform hub._fail(404, 'tugas tidak ditemukan'); end if;
   perform hub._room_for(m, t.room_id);
   if not (hub._is_owner(m) or m.name = t.created_by) then perform hub._fail(403, 'hanya pembuat tugas atau admin'); end if;
   delete from hub.tasks where id = t.id;
@@ -754,6 +775,7 @@ begin
   if hub._is_owner(m) then perform hub._fail(400, 'Afis pemilik semua ruang — tidak bisa keluar (hapus ruang kalau perlu)'); end if;
   delete from hub.room_members where room_id = r.id and member = m.name;
   perform hub._sys(r.id, m.name || ' keluar dari ruang');
+  update hub.rooms set signal_key = encode(extensions.gen_random_bytes(16), 'hex') where id = r.id;
   return jsonb_build_object('ok', true, 'name', m.name);
 end $$;
 

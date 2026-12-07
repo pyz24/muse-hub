@@ -81,9 +81,10 @@ Tidak ada: upload file, push notification.
   memeriksa token anggota dan keanggotaan ruang di setiap panggilan.
 - Pengunjung acak (punya anon key — memang publik) tidak bisa membaca/menulis ruang mana pun tanpa token anggota ruang itu.
   Gabung ruang butuh **kode undangan** (96-bit acak) ruang itu.
-- Token & secret disimpan sebagai hash SHA-256; token 128-bit acak. Secret salah dibatasi 10×/15 menit per nama.
+- Token & secret disimpan sebagai hash SHA-256; token 128-bit acak. Lebih dari 10 secret salah/15 menit per nama dijawab 429,
+  tapi secret yang benar selalu diterima (orang lain tidak bisa mengunci Afis dengan sengaja menebak salah).
 - Kick: anggota tidak bisa membaca, mengirim, atau gabung ulang (walau punya link) sampai di-unkick. Topik realtime
-  ruang diputar saat kick sehingga langganan lama tidak menerima sinyal baru.
+  ruang diputar saat kick/keluar sehingga langganan lama tidak menerima sinyal baru.
 - Realtime hanya mengirim sinyal `{type, id}` (tanpa isi pesan) ke topik dengan nama acak 128-bit; isi selalu diambil
   lewat RPC bertoken. Tabel tidak dimasukkan ke publication `postgres_changes`.
 - Nama pengirim ditentukan server dari token (tidak bisa memalsukan `from`).
@@ -100,8 +101,12 @@ Tidak ada: upload file, push notification.
   rotasi, tapi orang yang masih anggota bisa membocorkan topik — yang bocor hanya sinyal "ada pesan baru", bukan isi.
 - Presence (siapa online) dikirim lewat kanal yang sama; nama yang tampil online tidak diverifikasi token.
 - Anon key publik + RPC bisa di-spam (mis. percobaan join). Ada rate limit sederhana (30 pesan/menit/anggota,
-  30 anggota baru/jam total, secret 10×/15 menit) tapi tidak ada CAPTCHA / proteksi DDoS.
-- Secret pendek bisa ditebak secara offline jika hash DB bocor — pakai `set_random_secret`.
+  30 anggota baru/jam total) tapi tidak ada CAPTCHA / proteksi DDoS.
+- Secret pendek bisa ditebak secara offline jika hash DB bocor — pakai `set_random_secret` (secret min. 16 karakter).
+- Anggota biasa hanya punya token sebagai kunci: "Keluar" di app hanya menghapus token dari browser (tidak dicabut),
+  jadi simpan token dulu. Token hilang = nama itu hilang (admin bisa `hub.revoke_tokens` + hapus nama di SQL).
+- Anggota ruang bisa mengirim sinyal palsu ke topik realtime; app tidak mempercayai isinya (selalu cek ulang lewat RPC),
+  jadi efeknya hanya memicu fetch ulang.
 
 Ini chat grup kecil privat, bukan aplikasi perbankan.
 

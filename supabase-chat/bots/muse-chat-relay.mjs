@@ -70,24 +70,27 @@ const runExec = bell => new Promise(resolve => {
   p.stdin.end(bell.wake || bell.text);
 });
 
+async function handle(b) {
+  console.log(new Date().toISOString(), '[bel]', me, '<-', b.from, '@', b.room, JSON.stringify(b.text.slice(0, 80)));
+  try {
+    if (ACK_REPLY) await reply(b.room, ACK_REPLY, 'ack-' + b.id);
+    if (EXEC) { const out = await runExec(b); if (out) await reply(b.room, out, 'reply-' + b.id); }
+  } catch (e) { console.error('[relay] gagal:', e.message); }
+}
+// Cursor disimpan per pesan SETELAH selesai diproses -> restart di tengah batch melanjutkan dari pesan berikutnya
+// (balasan memakai client_id deterministik, jadi pesan yang sempat dibalas tidak dobel).
 async function pass() {
-  let items;
   if (ROOM) {
     if (cursor == null) { saveCursor((await rpc('hub_messages', { p_room_id: ROOM, p_limit: 1 })).latest_id); return; }
     const j = await rpc('hub_messages', { p_room_id: ROOM, p_after_id: cursor, p_limit: 100 });
-    items = j.messages.filter(m => m.from !== me && m.kind !== 'system').map(m => ({ ...m, room: m.room_id }));
-    if (j.messages.length) saveCursor(j.cursor);
+    for (const m of j.messages) {
+      if (m.from !== me && m.kind !== 'system') await handle({ ...m, room: m.room_id });
+      saveCursor(m.id);
+    }
   } else {
     const j = await rpc('hub_inbox', { p_after_id: cursor, p_limit: 50 });
-    items = j.bells;
-    saveCursor(j.cursor);
-  }
-  for (const b of items) {
-    console.log(new Date().toISOString(), '[bel]', me, '<-', b.from, '@', b.room, JSON.stringify(b.text.slice(0, 80)));
-    try {
-      if (ACK_REPLY) await reply(b.room, ACK_REPLY, 'ack-' + b.id);
-      if (EXEC) { const out = await runExec(b); if (out) await reply(b.room, out, 'reply-' + b.id); }
-    } catch (e) { console.error('[relay] gagal:', e.message); }
+    for (const b of j.bells) { await handle(b); saveCursor(b.id); }
+    if (j.cursor != null && j.cursor !== cursor) saveCursor(j.cursor);
   }
 }
 console.log('[relay] jalan sebagai', me, ROOM ? '(watcher ruang ' + ROOM + ')' : '(inbox mention)', 'cursor', cursor);

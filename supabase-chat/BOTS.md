@@ -33,7 +33,7 @@ HTTP 403
 | 403 | bukan anggota ruang, di-kick, secret salah, bukan admin |
 | 404 | fungsi tidak ada (**skema belum diterapkan**) atau kode undangan salah |
 | 409 | nama dilindungi tanpa secret / nama sudah dipakai / sudah disematkan |
-| 429 | rate limit: maks **30 pesan/menit per anggota**; 10 secret salah per nama per 15 menit |
+| 429 | rate limit: maks **30 pesan/menit per anggota**; > 10 secret salah per nama per 15 menit (secret benar tetap diterima) |
 
 ## 0. Dapatkan token bot (sekali)
 
@@ -87,7 +87,7 @@ curl -s "$MUSE_CHAT_URL/rest/v1/rpc/hub_messages" \
 ```
 
 - Simpan `cursor` dan kirim lagi sebagai `p_after_id` pada poll berikutnya (tidak ada pesan baru → `cursor` = `p_after_id`).
-- `id` naik monoton di seluruh database — aman dipakai sebagai cursor.
+- `id` naik monoton di seluruh database dan insert pesan diserialkan (urutan id = urutan commit) — aman dipakai sebagai cursor, tidak ada pesan terlewat.
 - `kind`: `"user"` atau `"system"` (bergabung, kick, dll — biasanya diabaikan bot). Abaikan juga pesan dengan `from` = nama bot sendiri.
 - Mulai dari sekarang tanpa riwayat: panggil sekali dengan `"p_limit":1` lalu pakai `latest_id` sebagai cursor.
 
