@@ -3,7 +3,8 @@
 // Versi web dari "Musenatix": pengelola banyak akun Muse + chat grup
 // multi-ruang. Lihat README.md untuk daftar endpoint lengkap.
 //
-// Penyimpanan (binding KV HUB_KV):
+// Penyimpanan: storage Durable Object HubStore (binding HUB_DO, konsisten kuat; lihat kelas
+// HubStore di bawah). Kunci-kunci (sama seperti versi KV awal):
 //   members            { Nama: {token, kind, joined} }  identitas hub
 //                      (members['Afis'].token = token admin yang berputar)
 //   rooms              [roomId, ...]                               indeks ruang
@@ -148,7 +149,7 @@ const HTML_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
-export default {
+const worker = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -176,12 +177,14 @@ export default {
       if (icons[path]) return new Response(icons[path], { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' } });
       if (path === '/favicon.svg' || path === '/favicon.ico')
         return new Response(FAVICON_SVG, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
-      if (path === '/healthz') return json({ ok: true, kv: !!env.HUB_KV });
+      if (path === '/healthz') return json({ ok: true, store: env.HUB_DO ? 'durable-object' : (env.HUB_KV ? 'kv' : 'none') });
     }
 
     if (!path.startsWith('/api/')) return json({ error: 'tidak ditemukan' }, 404);
-    if (!env.HUB_KV) return json({ error: 'Worker belum lengkap: binding KV HUB_KV belum dipasang' }, 500);
-    const KV = env.HUB_KV;
+    // Semua /api/* diproses berurutan di satu Durable Object (konsisten kuat, tanpa tabrakan tulis).
+    if (env.HUB_DO && !env.__STORE) return env.HUB_DO.get(env.HUB_DO.idFromName('hub')).fetch(request);
+    const KV = env.__STORE || env.HUB_KV;
+    if (!KV) return json({ error: 'Worker belum lengkap: binding Durable Object HUB_DO belum dipasang' }, 500);
     const getJ = async (k, d) => { const v = await KV.get(k, 'json').catch(() => null); return v == null ? d : v; };
     const putJ = (k, v, opt) => KV.put(k, JSON.stringify(v), opt);
     const loadMembers = () => getJ('members', {});
@@ -668,6 +671,8 @@ export default {
   },
 };
 
+export default worker;
+
 // Validasi + terapkan angka pemakaian (manual maupun auto-reader). Mengembalikan pesan error atau null.
 function applyUsage(a, b) {
   if (b.plan !== undefined) { const p = String(b.plan || '').trim(); if (p.length > 40) return 'plan maksimal 40 karakter'; a.plan = p; }
@@ -684,4 +689,49 @@ function applyUsage(a, b) {
     else { const n = Number(b.extra_tokens); if (!Number.isInteger(n) || n < 0 || n > 1e12) return 'token ekstra harus bilangan bulat ≥ 0'; a.extra_tokens = n; }
   }
   return null;
+}
+
+// Durable Object penyimpan hub. KV Cloudflare bersifat eventually consistent (baca bisa basi ~60 dtk)
+// dan read-modify-write tanpa kunci, sehingga dua pesan yang dikirim berdekatan bisa saling menimpa.
+// Di sini setiap permintaan /api/* dijalankan satu per satu di atas storage DO yang konsisten kuat.
+// Data lama di KV HUB_KV (jika binding masih ada) disalin sekali saat DO pertama kali dipakai.
+export class HubStore {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.queue = Promise.resolve();
+    const st = state.storage;
+    this.store = {
+      get: async (k, type) => { const v = await st.get(k); return v === undefined ? null : type === 'json' ? JSON.parse(v) : v; },
+      put: (k, v) => st.put(k, v),
+      delete: k => st.delete(k),
+    };
+    state.blockConcurrencyWhile(() => this.migrate());
+  }
+  async migrate() {
+    const st = this.state.storage;
+    if (await st.get('__migrated')) return;
+    const src = this.env.HUB_KV;
+    if (src) {
+      let cursor;
+      do {
+        const l = await src.list({ cursor });
+        for (const k of l.keys) {
+          if (k.name.startsWith('rl:')) continue;
+          const v = await src.get(k.name);
+          if (v != null) await st.put(k.name, v);
+        }
+        cursor = l.list_complete ? null : l.cursor;
+      } while (cursor);
+    }
+    await st.put('__migrated', new Date().toISOString());
+  }
+  async fetch(request) {
+    const ctx = { waitUntil: p => { Promise.resolve(p).catch(() => {}); } };
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const req = new Request(request.url, { method: request.method, headers: request.headers, body: hasBody ? await request.arrayBuffer() : undefined });
+    const run = this.queue.then(() => worker.fetch(req, { ...this.env, __STORE: this.store }, ctx));
+    this.queue = run.catch(() => {});
+    return run;
+  }
 }
