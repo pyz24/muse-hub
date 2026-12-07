@@ -741,17 +741,25 @@ export default {
           const memberNames = ['Afis', ...liveRoom.members.filter(n => n !== 'Afis')];
           const mentions = caption ? (who !== 'Afis' && isEmptyConfirmation(caption) ? [] : findMentions(caption, memberNames, who)) : [];
           const msg = { id: newId(), from: who, text: msgText, ts: uploadedAt, mentions, attachment };
+          let chatCommitted = false;
           try {
             await putJ('file:' + fileId, {
               file_id: fileId, room_id: liveRoom.id, uploader: who, nama: check.name,
               ukuran: buf.byteLength, tipe: check.mime, r2_key: r2Key, uploaded_at: uploadedAt,
             });
-            await pushMsg(liveRoom, msg);
             await recordUpload(who, quota.q);
+            const all = await getJ('chat:' + liveRoom.id, []);
+            all.push(msg);
+            await putJ('chat:' + liveRoom.id, all.slice(-MAX_KEEP));
+            chatCommitted = true;
           } catch (e) {
-            await Promise.all([env.HUB_FILES.delete(r2Key).catch(() => {}), KV.delete('file:' + fileId).catch(() => {})]);
+            if (!chatCommitted) await Promise.all([env.HUB_FILES.delete(r2Key).catch(() => {}), KV.delete('file:' + fileId).catch(() => {})]);
             throw e;
           }
+          const meta = await loadMeta(liveRoom.id);
+          meta.last = { id: msg.id, ts: msg.ts, from: msg.from, text: msg.text.slice(0, 80) };
+          if (msg.from !== 'Sistem') meta.seen = { ...(meta.seen || {}), [msg.from]: msg.ts };
+          await putJ('meta:' + liveRoom.id, meta).catch(() => {});
           await notifyMsg(liveRoom, msg, memberNames, caption ? '📎 ' + check.name + ' — ' + caption : '📎 ' + check.name);
           return json({ ok: true, message: msg, attachment, mentions });
         }
