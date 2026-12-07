@@ -166,6 +166,6 @@ Auth: `X-Muse-Token: <token anggota/admin>` atau `X-Muse-Secret: <secret agen>`.
 ## Kunci KV
 
 `members`, `rooms`, `room:<id>`, `meta:<id>`, `chat:<id>` (≤500), `pins:<id>` (≤50), `tasks:<id>` (≤200),
-`inbox:<Nama>` (≤100), `relay`, `accounts`, `rl:join:<ip>` (TTL 1 jam), `rl:upload:<nama>` (TTL 1 jam),
+`inbox:<Nama>` (≤100), `relay`, `accounts`, `rl:join:<ip>` (TTL 1 jam), `rl:up:<nama>:<id>` (TTL 1 jam),
 `file:<file_id>`, `push:<Nama>` (≤10 langganan), `pushown:<sha256(endpoint)>` (pemilik endpoint).
 R2 (`HUB_FILES`, bucket `muse-hub-files`): `rooms/<room_id>/<file_id>`.

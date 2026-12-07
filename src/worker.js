@@ -17,7 +17,7 @@
 //   accounts           { Nama: {plan, weekly_pct, reset_at, extra_tokens,
 //                        updated_at, source, owner, reader_hash} }
 //   rl:join:<ip>       [timestamp] (TTL 1 jam) — rate limit gabung per IP
-//   rl:upload:<nama>   [timestamp] (TTL 1 jam) — rate limit upload per anggota
+//   rl:up:<nama>:<id>  "1" (TTL 1 jam) — rate limit upload per anggota (1 key per upload)
 //   file:<file_id>     {file_id, room_id, uploader, nama, ukuran, tipe, r2_key, uploaded_at}
 //   push:<Nama>        [{endpoint, keys:{p256dh, auth}, created_at}] (maks 10) langganan Web Push
 //   pushown:<sha256(endpoint)>  Nama pemilik langganan (satu perangkat = satu anggota)
@@ -301,15 +301,11 @@ export default {
       await putJ(k, q, { expirationTtl: 3600 });
       return false;
     };
-    // Rate limit upload file: maks 10 file/jam per anggota (di KV, lintas isolate).
-    const uploadQuotaKey = who => 'rl:upload:' + String(who).toLowerCase();
-    const uploadQuotaCheck = async who => {
-      const t = Date.now();
-      const q = (await getJ(uploadQuotaKey(who), [])).filter(x => t - x < UPLOAD_WINDOW);
-      return { q, exceeded: q.length >= MAX_UPLOADS };
-    };
-    const recordUpload = async (who, q) => {
-      await putJ(uploadQuotaKey(who), [...q, Date.now()], { expirationTtl: 3600 });
+    // Rate limit upload file: maks 10 file/jam per anggota (1 key KV per upload, TTL 1 jam, bebas konflik tulis).
+    const uploadQuotaPrefix = who => 'rl:up:' + String(who).toLowerCase() + ':';
+    const uploadQuotaExceeded = async who => {
+      const listed = await KV.list({ prefix: uploadQuotaPrefix(who), limit: MAX_UPLOADS });
+      return listed.keys.length >= MAX_UPLOADS;
     };
 
     // ---- identitas ----
@@ -701,8 +697,7 @@ export default {
           if (!ct.includes('multipart/form-data')) return json({ error: 'upload wajib multipart/form-data' }, 400);
           const cl = Number(request.headers.get('Content-Length') || 0);
           if (Number.isFinite(cl) && cl > MAX_UPLOAD_BODY) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
-          const quota = await uploadQuotaCheck(who);
-          if (quota.exceeded) return json({ error: 'batas upload tercapai (maks ' + MAX_UPLOADS + ' file/jam per anggota)' }, 429);
+          if (await uploadQuotaExceeded(who)) return json({ error: 'batas upload tercapai (maks ' + MAX_UPLOADS + ' file/jam per anggota)' }, 429);
           const parsed = await parseBoundedFormData(request, MAX_UPLOAD_BODY);
           if (parsed.error) return json({ error: parsed.error }, parsed.status);
           const fd = parsed.fd;
@@ -741,21 +736,26 @@ export default {
           const memberNames = ['Afis', ...liveRoom.members.filter(n => n !== 'Afis')];
           const mentions = caption ? (who !== 'Afis' && isEmptyConfirmation(caption) ? [] : findMentions(caption, memberNames, who)) : [];
           const msg = { id: newId(), from: who, text: msgText, ts: uploadedAt, mentions, attachment };
+          const quotaKey = uploadQuotaPrefix(who) + fileId;
           let chatCommitted = false;
           try {
             await putJ('file:' + fileId, {
               file_id: fileId, room_id: liveRoom.id, uploader: who, nama: check.name,
               ukuran: buf.byteLength, tipe: check.mime, r2_key: r2Key, uploaded_at: uploadedAt,
             });
+            await KV.put(quotaKey, '1', { expirationTtl: 3600 });
             const all = await getJ('chat:' + liveRoom.id, []);
             all.push(msg);
             await putJ('chat:' + liveRoom.id, all.slice(-MAX_KEEP));
             chatCommitted = true;
           } catch (e) {
-            if (!chatCommitted) await Promise.all([env.HUB_FILES.delete(r2Key).catch(() => {}), KV.delete('file:' + fileId).catch(() => {})]);
+            if (!chatCommitted) await Promise.all([
+              env.HUB_FILES.delete(r2Key).catch(() => {}),
+              KV.delete('file:' + fileId).catch(() => {}),
+              KV.delete(quotaKey).catch(() => {}),
+            ]);
             throw e;
           }
-          await recordUpload(who, quota.q).catch(() => {});
           const meta = await loadMeta(liveRoom.id);
           meta.last = { id: msg.id, ts: msg.ts, from: msg.from, text: msg.text.slice(0, 80) };
           if (msg.from !== 'Sistem') meta.seen = { ...(meta.seen || {}), [msg.from]: msg.ts };
