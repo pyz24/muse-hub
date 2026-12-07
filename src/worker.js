@@ -18,12 +18,16 @@
 //   accounts           { Nama: {plan, weekly_pct, reset_at, extra_tokens,
 //                        updated_at, source, owner, reader_hash} }
 //   rl:join:<ip>       [timestamp] (TTL 1 jam) — rate limit gabung per IP
+//   push:<Nama>        [{endpoint, keys:{p256dh, auth}, created_at}] (maks 10) langganan Web Push
+//   pushown:<sha256(endpoint)>  Nama pemilik langganan (satu perangkat = satu anggota)
 //
 // Secret (diisi di Cloudflare via `wrangler secret put`, TIDAK di kode):
 //   MUSE_SECRET     secret Jirayut (juga dipakai mencetak token admin Afis)
 //   WHEN_SECRET     secret When
 //   PRABOWO_SECRET  secret Prabowo
 //   RELAY_HMAC_SECRET (opsional) tanda tangan HMAC untuk webhook relay
+//   VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY  kunci Web Push (buat dengan scripts/gen-vapid.mjs)
+//   VAPID_SUBJECT (opsional) kontak VAPID, mis. mailto:afis@contoh.com (default: origin hub)
 // Variabel opsional: ALLOWED_ORIGIN (CORS untuk origin lain), ALLOW_HTTP_WEBHOOK="1" (dev)
 // ============================================================
 import PAGE_HTML from './hub.html';
@@ -31,6 +35,7 @@ import ICON_180 from './icons/apple-touch-icon.png';
 import ICON_192 from './icons/icon-192.png';
 import ICON_512 from './icons/icon-512.png';
 import ICON_MASK from './icons/icon-maskable-512.png';
+import { sendPush, validSubscription, validPublicKey } from './push.js';
 
 const APP_NAME = 'Muse Hub';
 const THEME = '#111b21';
@@ -41,6 +46,7 @@ const MAX_SENDS = 20, SEND_WINDOW = 60 * 1000;
 const MAX_JOINS = 5, JOIN_WINDOW = 60 * 60 * 1000;
 const ONLINE_MS = 10 * 60 * 1000;
 const MAX_BODY = 32 * 1024, MIGRATE_BATCH = 100, RECONCILE_MS = 90 * 1000;
+const MAX_PUSH_SUBS = 10, MAX_PUSH_PER_MSG = 40, PUSH_SNIPPET = 140;
 const sends = new Map();
 
 const PROTECTED = { Jirayut: 'MUSE_SECRET', When: 'WHEN_SECRET', Prabowo: 'PRABOWO_SECRET' };
@@ -121,7 +127,7 @@ const MANIFEST = {
     { src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png', purpose: 'any' },
   ],
 };
-const SW_VERSION = 'musehub-v1';
+const SW_VERSION = 'musehub-v2';
 const SW_JS = `/* Muse Hub service worker: halaman = jaringan dulu (cadangan cache saat offline),
    ikon/manifest = cache dulu. /api/* TIDAK PERNAH di-cache. */
 const CACHE = '${SW_VERSION}';
@@ -138,6 +144,31 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (SHELL.includes(u.pathname)) e.respondWith(caches.match(u.pathname).then(r => r || fetch(e.request)));
+});
+// Web Push: payload terenkripsi (aes128gcm) didekripsi browser; SELALU tampilkan notifikasi
+// (iOS mencabut izin push jika push diterima tanpa notifikasi).
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (x) { d = { title: 'Muse Hub', body: e.data ? e.data.text() : '' }; }
+  const title = d.title || 'Muse Hub';
+  const opts = { body: d.body || 'Pesan baru', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag || 'musehub',
+    renotify: true, timestamp: d.ts ? Date.parse(d.ts) : Date.now(), data: { url: d.url || '/', room: d.room || null, msg_id: d.msg_id || null } };
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(title, opts),
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => cs.forEach(c => c.postMessage({ type: 'musehub-push', payload: d })))
+  ]));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL((e.notification.data && e.notification.data.url) || '/', location.origin).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    for (const c of cs) if (c.url.startsWith(location.origin) && 'focus' in c) { if ('navigate' in c) c.navigate(url).catch(() => {}); return c.focus(); }
+    return self.clients.openWindow(url);
+  }));
+});
+self.addEventListener('pushsubscriptionchange', e => {
+  // Langganan diganti browser: halaman akan mendaftarkan ulang saat dibuka berikutnya.
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(cs => cs.forEach(c => c.postMessage({ type: 'musehub-resubscribe' }))));
 });`;
 const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#008069"/><text x="32" y="42" font-family="Arial,sans-serif" font-size="26" font-weight="bold" fill="#fff" text-anchor="middle">MH</text></svg>';
 
@@ -269,6 +300,37 @@ const worker = {
         last_seen: seen[n] || null, online: isOnline(seen[n]) }));
     };
 
+    // ---- Web Push ----
+    const pushCfg = () => (env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && validPublicKey(env.VAPID_PUBLIC_KEY))
+      ? { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || url.origin } : null;
+    const pushAnyHost = env.ALLOW_HTTP_WEBHOOK === '1';
+    const dropSubs = async (name, endpoints) => {
+      if (!endpoints.length) return;
+      const list = await getJ('push:' + name, []);
+      await putJ('push:' + name, list.filter(x => !endpoints.includes(x.endpoint)));
+      await Promise.all(endpoints.map(async ep => KV.delete('pushown:' + await sha256(ep))));
+    };
+    // Kirim push ke semua `names`; langganan yang dijawab 404/410 dihapus dari KV.
+    const pushTo = async (names, payload) => {
+      const cfg = pushCfg();
+      if (!cfg) return { sent: 0, failed: 0, removed: 0 };
+      const lists = await Promise.all(names.map(n => getJ('push:' + n, [])));
+      const data = JSON.stringify(payload);
+      let budget = MAX_PUSH_PER_MSG, sent = 0, failed = 0, removed = 0;
+      await Promise.all(names.map(async (n, i) => {
+        const gone = [];
+        await Promise.all(lists[i].map(async sub => {
+          if (budget-- <= 0) return;
+          const st = await sendPush(sub, data, { ...cfg, topic: payload.room ? String(payload.room).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : undefined });
+          if (st >= 200 && st < 300) sent++;
+          else { failed++; if (st === 404 || st === 410) gone.push(sub.endpoint); }
+        }));
+        removed += gone.length;
+        await dropSubs(n, gone);
+      }));
+      return { sent, failed, removed };
+    };
+
     const seg = path.split('/').filter(Boolean); // ['api', ...]
     const M = request.method;
 
@@ -288,6 +350,58 @@ const worker = {
       const who = await whoAmI();
       if (!who) return json({ error: 'token/secret tidak valid' }, 403);
       return json({ ok: true, name: who, admin: who === 'Afis' || await isAdmin() });
+    }
+
+    // ============ WEB PUSH ============
+    if (seg[1] === 'push') {
+      const act = seg[2] || '';
+      if (M === 'GET' && act === 'key') {
+        const cfg = pushCfg();
+        return json({ enabled: !!cfg, publicKey: cfg ? cfg.publicKey : null });
+      }
+      const who = await whoAmI();
+      if (!who) return json({ error: 'butuh token/secret anggota — masuk dulu' }, 403);
+      if (M === 'GET' && act === 'status') {
+        const list = await getJ('push:' + who, []);
+        const ep = url.searchParams.get('endpoint') || '';
+        return json({ enabled: !!pushCfg(), name: who, devices: list.length, subscribed: !!ep && list.some(x => x.endpoint === ep) });
+      }
+      if (M !== 'POST') return json({ error: 'tidak ditemukan' }, 404);
+      if (hitMem(MAX_SENDS, SEND_WINDOW)) return json({ error: 'terlalu banyak permintaan, coba lagi sebentar' }, 429);
+      const b = await body();
+      if (act === 'subscribe') {
+        if (!pushCfg()) return json({ error: 'Web Push belum diaktifkan di server (VAPID belum di-set)' }, 503);
+        const s = b.subscription || b;
+        if (!validSubscription(s, pushAnyHost)) return json({ error: 'langganan push tidak valid' }, 400);
+        const sub = { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth }, created_at: new Date().toISOString() };
+        const ownKey = 'pushown:' + await sha256(sub.endpoint);
+        const prev = await KV.get(ownKey);
+        if (prev && prev !== who) {
+          const pl = await getJ('push:' + prev, []);
+          await putJ('push:' + prev, pl.filter(x => x.endpoint !== sub.endpoint));
+        }
+        const list = (await getJ('push:' + who, [])).filter(x => x.endpoint !== sub.endpoint);
+        list.push(sub);
+        const keep = list.slice(-MAX_PUSH_SUBS);
+        await Promise.all(list.slice(0, -MAX_PUSH_SUBS).map(async x => KV.delete('pushown:' + await sha256(x.endpoint))));
+        await putJ('push:' + who, keep);
+        await KV.put(ownKey, who);
+        return json({ ok: true, name: who, devices: keep.length });
+      }
+      if (act === 'unsubscribe') {
+        const ep = String(b.endpoint || (b.subscription && b.subscription.endpoint) || '');
+        if (!ep) return json({ error: 'endpoint kosong' }, 400);
+        const list = await getJ('push:' + who, []);
+        const had = list.some(x => x.endpoint === ep);
+        if (had) await dropSubs(who, [ep]);
+        return json({ ok: true, removed: had, devices: list.length - (had ? 1 : 0) });
+      }
+      if (act === 'test') {
+        if (!pushCfg()) return json({ error: 'Web Push belum diaktifkan di server (VAPID belum di-set)' }, 503);
+        const r = await pushTo([who], { title: 'Muse Hub', body: 'Tes notifikasi untuk ' + who + ' — push sudah jalan ✅', tag: 'musehub-test', url: '/', ts: new Date().toISOString() });
+        return json({ ok: r.sent > 0, ...r });
+      }
+      return json({ error: 'tidak ditemukan' }, 404);
     }
 
     // ============ RUANG ============
@@ -518,6 +632,12 @@ const worker = {
               })());
             }
           }
+          // Web Push ke semua anggota ruang KECUALI pengirim (tidak menahan respons).
+          const pushNames = memberNames.filter(n => n !== who);
+          if (pushNames.length && pushCfg()) ctx.waitUntil(pushTo(pushNames, {
+            title: room.name, body: who + ': ' + (text.length > PUSH_SNIPPET ? text.slice(0, PUSH_SNIPPET - 1) + '…' : text),
+            room: room.id, room_name: room.name, from: who, msg_id: msg.id, ts: msg.ts, url: '/r/' + room.id, tag: 'room-' + room.id,
+          }).catch(() => {}));
           return json({ ok: true, message: msg, mentions });
         }
         if (action === 'pin') {

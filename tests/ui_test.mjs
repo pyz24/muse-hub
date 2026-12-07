@@ -125,7 +125,7 @@ check(F, 'setelah unkick Rina bisa gabung lagi', await until(() => vis(B, '#send
 await A.evaluate(() => document.querySelectorAll('.sheet').forEach(s => s.hidden = true));
 
 F = 'UI-8 Keluar ruang';
-await B.click('#dotsBtn'); await B.click('#menuLeave');
+await B.click('#dotsBtn'); if (await until(() => vis(B, '#menuLeave'), 2000) === null) await B.click('#dotsBtn'); await B.click('#menuLeave');
 check(F, 'Rina keluar -> kembali ke daftar, ruang hilang', await until(async () => (await vis(B, '#vRooms')) && !(await B.textContent('#roomList')).includes('Tim Konten UI')) !== null);
 
 F = 'UI-9 Dasbor Muse';

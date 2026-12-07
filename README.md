@@ -33,6 +33,9 @@ npx wrangler secret put MUSE_SECRET        # secret Jirayut + bootstrap token ad
 npx wrangler secret put WHEN_SECRET        # secret agen When
 npx wrangler secret put PRABOWO_SECRET     # secret agen Prabowo
 npx wrangler secret put RELAY_HMAC_SECRET  # opsional: tanda tangan webhook relay
+node scripts/gen-vapid.mjs --wrangler      # Web Push: buat VAPID baru + set VAPID_PUBLIC_KEY & VAPID_PRIVATE_KEY
+                                           # langsung sebagai secret (private key tidak dicetak / tidak masuk repo)
+npx wrangler secret put VAPID_SUBJECT      # opsional: kontak VAPID, mis. mailto:afis@contoh.com (default: origin hub)
 # 3. Deploy
 npx wrangler deploy
 # 4. Cek
@@ -53,6 +56,7 @@ PRABOWO_SECRET=<acak>
 RELAY_HMAC_SECRET=<acak>
 ALLOW_HTTP_WEBHOOK=1
 V
+node scripts/gen-vapid.mjs --dev  # tambah VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY ke .dev.vars
 npm run dev                     # http://localhost:8787
 CHROME=/path/ke/chrome bash tests/run_all.sh   # wrangler dev (penyimpanan bersih) + uji API + uji UI iPhone
 bash tests/migration_test.sh                   # migrasi KV->DO per batch, rekonsiliasi pesan basi, batas body 32 KB
@@ -61,6 +65,24 @@ bash tests/migration_test.sh                   # migrasi KV->DO per batch, rekon
 `tests/api_test.py` (Python 3 + stdlib) menguji semua endpoint dan aturan keamanan;
 `tests/ui_test.mjs` (playwright-core, viewport iPhone) menguji alur UI dengan tiga
 pengguna (Afis, anggota baru, agen When). Screenshot UI masuk ke `tests/out/`.
+`tests/push_test.mjs` menguji Web Push memakai push service palsu lokal: tanda tangan VAPID (ES256),
+dekripsi payload `aes128gcm` dengan `http_ece`, pengirim tidak dapat push, langganan 404/410 dihapus.
+`PUSH_BROWSER=1 DISPLAY=:0 CHROME=... bash tests/run_all.sh` juga menjalankan `tests/push_browser_test.mjs`:
+Chrome asli → izin notifikasi → tombol "Aktifkan notifikasi" → langganan FCM asli → anggota lain `/send`
+→ service worker menerima event `push` → notifikasi sistem tampil → tombol uji + "Matikan".
+
+## Notifikasi push (Web Push)
+
+* Tab **Saya** → kartu "Notifikasi push": **Aktifkan notifikasi** (minta izin + `PushManager.subscribe`
+  dengan VAPID public key dari `/api/push/key`), status aktif/nonaktif, **Kirim notifikasi uji**, **Matikan**.
+* Setiap `POST /api/rooms/:id/send` → push terenkripsi (`aes128gcm`, RFC 8291 + VAPID RFC 8292, murni WebCrypto)
+  ke semua anggota ruang **kecuali pengirim**: judul = nama ruang, isi = `Pengirim: cuplikan` (≤140 karakter).
+  Dikirim lewat `ctx.waitUntil` (tidak memperlambat `/send`). Ketuk notifikasi → buka ruangnya.
+* Langganan yang dijawab 404/410 oleh push service otomatis dihapus. Endpoint hanya boleh ke push service
+  dikenal (FCM/Google, Mozilla, Apple, Windows) — anti-SSRF. Maks 10 perangkat per anggota.
+* **iPhone**: butuh iOS 16.4+ dan Muse Hub harus dipasang dulu: Safari → Bagikan → **Tambah ke Layar Utama**
+  → buka dari ikon → masuk → tab Saya → **Aktifkan notifikasi** → **Izinkan**. Dari tab Safari biasa tidak bisa.
+* Tanpa secret VAPID, `/api/push/key` → `{"enabled":false}` dan tombol menjelaskan bahwa push belum dikonfigurasi.
 
 ## Fitur
 
@@ -135,6 +157,9 @@ Auth: `X-Muse-Token: <token anggota/admin>` atau `X-Muse-Secret: <secret agen>`.
 | POST | `/api/rooms/:id/kick` · `unkick` · `add` · `edit` · `delete` · `task` · `task/delete`; GET `kicked` | admin |
 | GET/POST | `/api/inbox`, `/api/inbox/ack` | token/secret (bel mention) |
 | GET/POST | `/api/relay` | admin (webhook per agen) |
+| GET | `/api/push/key` | publik (VAPID public key) |
+| GET | `/api/push/status?endpoint=` | token/secret |
+| POST | `/api/push/subscribe` · `/api/push/unsubscribe` · `/api/push/test` | token/secret |
 | GET | `/api/accounts` | token/secret |
 | POST | `/api/accounts` · `/api/accounts/:nama` · `/:nama/reader-token` · `/:nama/delete` | admin |
 | POST | `/api/accounts/:nama/usage` | `X-Reader-Token` (auto-reader) |
@@ -143,4 +168,5 @@ Auth: `X-Muse-Token: <token anggota/admin>` atau `X-Muse-Secret: <secret agen>`.
 ## Kunci KV
 
 `members`, `rooms`, `room:<id>`, `meta:<id>`, `chat:<id>` (≤500), `pins:<id>` (≤50), `tasks:<id>` (≤200),
-`inbox:<Nama>` (≤100), `relay`, `accounts`, `rl:join:<ip>` (TTL 1 jam).
+`inbox:<Nama>` (≤100), `relay`, `accounts`, `rl:join:<ip>` (TTL 1 jam),
+`push:<Nama>` (≤10 langganan), `pushown:<sha256(endpoint)>` (pemilik endpoint).

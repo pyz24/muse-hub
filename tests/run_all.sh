@@ -13,4 +13,7 @@ for i in $(seq 60); do curl -sf localhost:8787/healthz >/dev/null && break; slee
 rc=0
 python3 tests/api_test.py || rc=1
 node tests/ui_test.mjs || rc=1
+node tests/push_test.mjs || rc=1
+# Opsional (butuh layar + internet ke push service Google): PUSH_BROWSER=1
+[ "${PUSH_BROWSER:-}" = 1 ] && { node tests/push_browser_test.mjs || rc=1; }
 exit $rc
