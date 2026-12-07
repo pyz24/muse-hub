@@ -747,7 +747,6 @@ export default {
               file_id: fileId, room_id: liveRoom.id, uploader: who, nama: check.name,
               ukuran: buf.byteLength, tipe: check.mime, r2_key: r2Key, uploaded_at: uploadedAt,
             });
-            await recordUpload(who, quota.q);
             const all = await getJ('chat:' + liveRoom.id, []);
             all.push(msg);
             await putJ('chat:' + liveRoom.id, all.slice(-MAX_KEEP));
@@ -756,6 +755,7 @@ export default {
             if (!chatCommitted) await Promise.all([env.HUB_FILES.delete(r2Key).catch(() => {}), KV.delete('file:' + fileId).catch(() => {})]);
             throw e;
           }
+          await recordUpload(who, quota.q).catch(() => {});
           const meta = await loadMeta(liveRoom.id);
           meta.last = { id: msg.id, ts: msg.ts, from: msg.from, text: msg.text.slice(0, 80) };
           if (msg.from !== 'Sistem') meta.seen = { ...(meta.seen || {}), [msg.from]: msg.ts };
