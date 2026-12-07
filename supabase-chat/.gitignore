@@ -1,0 +1,5 @@
+tests/node_modules/
+tests/out/
+tests/package-lock.json
+bots/.muse-chat-*.cursor
+.muse-chat-*.cursor

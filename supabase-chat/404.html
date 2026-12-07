@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><title>Muse Chat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- GitHub Pages menyajikan 404.html untuk path yang tidak ada. Link gaya lama
+     .../invite/<room-id>/<kode> atau .../r/<room-id> dialihkan ke rute hash aplikasi. -->
+<script>
+(function () {
+  var p = location.pathname, m = p.match(/^(.*?)\/(invite|r)\/([a-z0-9][a-z0-9-]{0,40})(?:\/([A-Za-z0-9]{1,64}))?\/?$/);
+  if (m) {
+    var code = m[4] || new URLSearchParams(location.search).get('k') || '';
+    location.replace(m[1] + '/#/' + m[2] + '/' + m[3] + (code ? '/' + code : ''));
+  } else {
+    document.addEventListener('DOMContentLoaded', function () { document.body.textContent = 'Halaman tidak ditemukan.'; });
+  }
+})();
+</script></head><body style="background:#0b141a;color:#e9edef;font-family:system-ui,sans-serif;padding:24px">Mengalihkan…</body></html>
