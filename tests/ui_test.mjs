@@ -60,6 +60,22 @@ check(F, 'kolom input langsung kosong & aktif (non-blocking)', (await B.inputVal
 const seenA = await until(async () => (await A.textContent('#log')).includes('halo dari Rina'), 9000);
 check(F, 'pesan Rina muncul di layar Afis via polling (' + seenA + ' ms, ≤ 6000)', seenA !== null && seenA <= 6000);
 
+F = 'UI-3b Kirim file (gambar + zip)';
+const pngBuf = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const zipBuf = Buffer.concat([Buffer.from('PK\x05\x06', 'binary'), Buffer.alloc(18)]);
+check(F, 'tombol lampirkan (📎) tampil di composer', await vis(B, '#attachBtn'));
+await B.locator('#fileInput').setInputFiles({ name: 'contoh.png', mimeType: 'image/png', buffer: pngBuf });
+check(F, 'preview nama file muncul sebelum kirim', await until(() => vis(B, '#filePrev')) !== null && (await B.textContent('#filePrevName')).includes('contoh.png'));
+await B.fill('#text', 'cek gambar ini');
+await B.click('#sendBtn');
+check(F, 'preview hilang & gambar tampil inline (blob:) di layar Rina', await until(async () => !(await vis(B, '#filePrev')) && (await B.locator('#log img.att-img[src^="blob:"]').count()) >= 1, 8000) !== null);
+check(F, 'gambar Rina tampil inline di layar Afis via polling', await until(async () => (await A.locator('#log img.att-img[src^="blob:"]').count()) >= 1, 9000) !== null);
+await B.locator('#fileInput').setInputFiles({ name: 'berkas.zip', mimeType: 'application/zip', buffer: zipBuf });
+check(F, 'preview zip muncul', await until(() => vis(B, '#filePrev')) !== null && (await B.textContent('#filePrevName')).includes('berkas.zip'));
+await B.click('#sendBtn');
+check(F, 'kartu download zip tampil di layar Afis (nama + ukuran)', await until(async () => (await A.locator('#log .att-card', { hasText: 'berkas.zip' }).count()) >= 1, 9000) !== null);
+await shot(A, '03b-kirim-file');
+
 F = 'UI-4 Mention -> bel + balasan cepat';
 await W.goto(HUB + '/');  // When tidak sedang membuka ruang -> bel harus muncul
 await until(() => vis(W, '#vRooms'));

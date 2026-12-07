@@ -23,6 +23,9 @@ npm install
 # 1. KV namespace baru (JANGAN pakai KV milik muse-chat-2)
 npx wrangler kv namespace create HUB_KV
 #    -> salin id ke wrangler.toml (ganti dua REPLACE_WITH_HUB_KV_NAMESPACE_ID; preview_id boleh sama)
+# 1b. R2 bucket baru khusus lampiran file Muse Hub (JANGAN pakai bucket milik aplikasi lain)
+npx wrangler r2 bucket create muse-hub-files
+#    -> binding HUB_FILES sudah disiapkan di wrangler.toml (bucket_name = "muse-hub-files")
 # 2. Secret (nilai acak panjang; tidak pernah ditulis ke kode/log)
 npx wrangler secret put MUSE_SECRET        # secret Jirayut + bootstrap token admin Afis
 npx wrangler secret put WHEN_SECRET        # secret agen When
@@ -147,7 +150,8 @@ Auth: `X-Muse-Token: <token anggota/admin>` atau `X-Muse-Secret: <secret agen>`.
 | GET | `/api/rooms/:id/info` | publik (nama+topik untuk halaman undangan) |
 | POST | `/api/rooms/:id/join`, `/join-protected` | publik, rate limit 5/IP/jam |
 | GET | `/api/rooms/:id/state` · `messages?after=` · `members` · `pins` · `tasks` | anggota |
-| POST | `/api/rooms/:id/send` · `pin` · `unpin` · `leave` · `task/done` · `task/status` | anggota |
+| POST | `/api/rooms/:id/send` · `upload` · `pin` · `unpin` · `leave` · `task/done` · `task/status` | anggota (`upload`: multipart, maks 10 MB, 10/jam/anggota) |
+| GET | `/api/files/:file_id` | anggota ruang yang sama (non-anggota 403) |
 | POST | `/api/rooms/:id/kick` · `unkick` · `add` · `edit` · `delete` · `task` · `task/delete`; GET `kicked` | admin |
 | GET/POST | `/api/inbox`, `/api/inbox/ack` | token/secret (bel mention) |
 | GET/POST | `/api/relay` | admin (webhook per agen) |
@@ -162,5 +166,6 @@ Auth: `X-Muse-Token: <token anggota/admin>` atau `X-Muse-Secret: <secret agen>`.
 ## Kunci KV
 
 `members`, `rooms`, `room:<id>`, `meta:<id>`, `chat:<id>` (≤500), `pins:<id>` (≤50), `tasks:<id>` (≤200),
-`inbox:<Nama>` (≤100), `relay`, `accounts`, `rl:join:<ip>` (TTL 1 jam),
-`push:<Nama>` (≤10 langganan), `pushown:<sha256(endpoint)>` (pemilik endpoint).
+`inbox:<Nama>` (≤100), `relay`, `accounts`, `rl:join:<ip>` (TTL 1 jam), `rl:upload:<nama>` (TTL 1 jam),
+`file:<file_id>`, `files:<room_id>`, `push:<Nama>` (≤10 langganan), `pushown:<sha256(endpoint)>` (pemilik endpoint).
+R2 (`HUB_FILES`, bucket `muse-hub-files`): `rooms/<room_id>/<file_id>`.

@@ -17,8 +17,14 @@
 //   accounts           { Nama: {plan, weekly_pct, reset_at, extra_tokens,
 //                        updated_at, source, owner, reader_hash} }
 //   rl:join:<ip>       [timestamp] (TTL 1 jam) — rate limit gabung per IP
+//   rl:upload:<nama>   [timestamp] (TTL 1 jam) — rate limit upload per anggota
+//   file:<file_id>     {file_id, room_id, uploader, nama, ukuran, tipe, r2_key, uploaded_at}
+//   files:<room_id>    [file_id, ...] — indeks file per ruang (untuk cleanup saat hapus ruang)
 //   push:<Nama>        [{endpoint, keys:{p256dh, auth}, created_at}] (maks 10) langganan Web Push
 //   pushown:<sha256(endpoint)>  Nama pemilik langganan (satu perangkat = satu anggota)
+//
+// Penyimpanan biner (binding R2 HUB_FILES, bucket muse-hub-files):
+//   rooms/<room_id>/<file_id>  isi berkas lampiran (maks 10 MB)
 //
 // Secret (diisi di Cloudflare via `wrangler secret put`, TIDAK di kode):
 //   MUSE_SECRET     secret Jirayut (juga dipakai mencetak token admin Afis)
@@ -43,9 +49,23 @@ const MAX_LEN = 2000, MAX_KEEP = 500, MAX_PINS = 50, MAX_TASKS = 200, MAX_TASK_L
 const MAX_ROOMS = 100, MAX_INBOX = 100, MAX_TOPIC = 200;
 const MAX_SENDS = 20, SEND_WINDOW = 60 * 1000;
 const MAX_JOINS = 5, JOIN_WINDOW = 60 * 60 * 1000;
+const MAX_UPLOADS = 10, UPLOAD_WINDOW = 60 * 60 * 1000;
+const MAX_FILE_BYTES = 10 * 1024 * 1024, MAX_FILENAME = 120;
 const ONLINE_MS = 10 * 60 * 1000;
 const MAX_PUSH_SUBS = 10, MAX_PUSH_PER_MSG = 40, PUSH_SNIPPET = 140;
 const sends = new Map();
+
+const ALLOWED_EXT = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  zip: 'application/zip', pdf: 'application/pdf',
+  txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8', mp4: 'video/mp4',
+};
+const DANGEROUS_MIME = new Set([
+  'text/html', 'application/xhtml+xml', 'image/svg+xml', 'text/javascript', 'application/javascript',
+  'application/x-javascript', 'application/x-msdownload', 'application/x-dosexec', 'application/x-sh',
+  'application/x-shellscript', 'application/x-bat', 'application/vnd.android.package-archive',
+  'application/x-executable', 'application/x-sharedlib',
+]);
 
 const PROTECTED = { Jirayut: 'MUSE_SECRET', When: 'WHEN_SECRET', Prabowo: 'PRABOWO_SECRET' };
 const RESERVED = [...Object.keys(PROTECTED), 'Afis', 'Sistem'];
@@ -60,6 +80,25 @@ const canonicalReserved = n => {
 };
 const validName = n => typeof n === 'string' && n.length >= 1 && n.length <= 30 && /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/.test(n);
 const validRoomId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(id);
+const validFileId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{4,40}$/.test(id);
+const validateFileName = raw => {
+  if (typeof raw !== 'string') return { error: 'nama file tidak valid' };
+  const s = raw.trim();
+  if (!s || s.length > MAX_FILENAME) return { error: 'nama file wajib (1-' + MAX_FILENAME + ' karakter)' };
+  if (/[/\\\x00-\x1f\x7f]/.test(s) || s.includes('..') || s.startsWith('.') || s.endsWith('.'))
+    return { error: 'nama file tidak valid (tidak boleh mengandung path traversal atau karakter kontrol)' };
+  const dot = s.lastIndexOf('.');
+  if (dot <= 0 || dot === s.length - 1) return { error: 'tipe file tidak diizinkan (wajib punya ekstensi: jpg, png, gif, webp, zip, pdf, txt, md, mp4)' };
+  const ext = s.slice(dot + 1).toLowerCase();
+  const mime = ALLOWED_EXT[ext];
+  if (!mime) return { error: 'tipe file .' + ext + ' ditolak — hanya boleh gambar (jpg/png/gif/webp), zip, pdf, txt, md, mp4' };
+  return { name: s, ext, mime };
+};
+const contentDisposition = (mime, name) => {
+  const mode = String(mime || '').startsWith('image/') ? 'inline' : 'attachment';
+  const ascii = String(name || 'file').replace(/[^\x20-\x7e]/g, '_').replace(/["\\;]/g, '_');
+  return mode + '; filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(name);
+};
 const newId = () => Date.now().toString(36).padStart(9, '0') + '-' + Math.random().toString(36).slice(2, 10);
 const newToken = () => {
   const b = new Uint8Array(16);
@@ -176,7 +215,7 @@ const HTML_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
 export default {
@@ -207,7 +246,7 @@ export default {
       if (icons[path]) return new Response(icons[path], { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' } });
       if (path === '/favicon.svg' || path === '/favicon.ico')
         return new Response(FAVICON_SVG, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
-      if (path === '/healthz') return json({ ok: true, kv: !!env.HUB_KV });
+      if (path === '/healthz') return json({ ok: true, kv: !!env.HUB_KV, r2: !!env.HUB_FILES });
     }
 
     if (!path.startsWith('/api/')) return json({ error: 'tidak ditemukan' }, 404);
@@ -237,6 +276,16 @@ export default {
       const t = Date.now();
       const q = (await getJ(k, [])).filter(x => t - x < JOIN_WINDOW);
       if (q.length >= MAX_JOINS) return true;
+      q.push(t);
+      await putJ(k, q, { expirationTtl: 3600 });
+      return false;
+    };
+    // Rate limit upload file: maks 10 file/jam per anggota (di KV, lintas isolate).
+    const hitUpload = async who => {
+      const k = 'rl:upload:' + String(who).toLowerCase();
+      const t = Date.now();
+      const q = (await getJ(k, [])).filter(x => t - x < UPLOAD_WINDOW);
+      if (q.length >= MAX_UPLOADS) return true;
       q.push(t);
       await putJ(k, q, { expirationTtl: 3600 });
       return false;
@@ -316,6 +365,34 @@ export default {
         await dropSubs(n, gone);
       }));
       return { sent, failed, removed };
+    };
+
+    const notifyMsg = async (room, msg, memberNames, pushBody) => {
+      if (msg.mentions && msg.mentions.length) {
+        const wake = wakeText(msg.from, room, msg.text);
+        await Promise.all(msg.mentions.map(async n => {
+          const inbox = await getJ('inbox:' + n, []);
+          inbox.push({ id: newId(), room: room.id, room_name: room.name, msg_id: msg.id, from: msg.from, text: msg.text, ts: msg.ts, wake });
+          await putJ('inbox:' + n, inbox.slice(-MAX_INBOX));
+        }));
+        const relays = await getJ('relay', {});
+        for (const n of msg.mentions) {
+          const r = relays[n];
+          if (!r || !r.url) continue;
+          const payload = JSON.stringify({ type: 'mention', to: n, room: room.id, room_name: room.name, msg_id: msg.id, from: msg.from, text: msg.text, ts: msg.ts, wake });
+          ctx.waitUntil((async () => {
+            const headers = { 'Content-Type': 'application/json', 'User-Agent': 'MuseHub-Relay/1' };
+            if (env.RELAY_HMAC_SECRET) headers['X-Hub-Signature-256'] = 'sha256=' + await hmac(env.RELAY_HMAC_SECRET, payload);
+            await fetch(r.url, { method: 'POST', headers, body: payload }).catch(() => {});
+          })());
+        }
+      }
+      const pushNames = memberNames.filter(n => n !== msg.from);
+      const txt = pushBody || msg.text;
+      if (pushNames.length && pushCfg()) ctx.waitUntil(pushTo(pushNames, {
+        title: room.name, body: msg.from + ': ' + (txt.length > PUSH_SNIPPET ? txt.slice(0, PUSH_SNIPPET - 1) + '…' : txt),
+        room: room.id, room_name: room.name, from: msg.from, msg_id: msg.id, ts: msg.ts, url: '/r/' + room.id, tag: 'room-' + room.id,
+      }).catch(() => {}));
     };
 
     const seg = path.split('/').filter(Boolean); // ['api', ...]
@@ -528,7 +605,12 @@ export default {
         if (action === 'delete') {
           const ids = await getJ('rooms', []);
           await putJ('rooms', ids.filter(x => x !== room.id));
-          await Promise.all(['room:', 'meta:', 'chat:', 'pins:', 'tasks:'].map(p => KV.delete(p + room.id)));
+          const fids = await getJ('files:' + room.id, []);
+          await Promise.all([
+            ...['room:', 'meta:', 'chat:', 'pins:', 'tasks:', 'files:'].map(p => KV.delete(p + room.id)),
+            ...fids.map(fid => KV.delete('file:' + fid)),
+            ...(env.HUB_FILES ? fids.map(fid => env.HUB_FILES.delete('rooms/' + room.id + '/' + fid).catch(() => {})) : []),
+          ]);
           return json({ ok: true, id: room.id });
         }
         if (action === 'task') {
@@ -554,7 +636,7 @@ export default {
       }
 
       // ---- ANGGOTA (butuh token/secret; auth dicek SEBELUM keberadaan ruang) ----
-      const memberActions = { GET: ['messages', 'state', 'members', 'pins', 'tasks'], POST: ['send', 'pin', 'unpin', 'leave', 'task/done', 'task/status'] };
+      const memberActions = { GET: ['messages', 'state', 'members', 'pins', 'tasks'], POST: ['send', 'upload', 'pin', 'unpin', 'leave', 'task/done', 'task/status'] };
       if ((memberActions[M] || []).includes(action)) {
         const who = await whoAmI();
         if (!who) return json({ error: 'butuh token/secret anggota — gabung dulu' }, 403);
@@ -581,6 +663,55 @@ export default {
             kicked: who === 'Afis' ? room.kicked : undefined, invite: url.origin + '/invite/' + room.id });
         }
 
+        if (action === 'upload') {
+          if (!env.HUB_FILES) return json({ error: 'penyimpanan file belum siap (binding R2 HUB_FILES belum dipasang)' }, 503);
+          const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+          if (!ct.includes('multipart/form-data')) return json({ error: 'upload wajib multipart/form-data' }, 400);
+          const cl = Number(request.headers.get('Content-Length') || 0);
+          if (Number.isFinite(cl) && cl > MAX_FILE_BYTES + 512 * 1024) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
+          let fd;
+          try { fd = await request.formData(); } catch (e) { return json({ error: 'form upload tidak valid' }, 400); }
+          const file = fd.get('file');
+          if (!file || typeof file !== 'object' || typeof file.arrayBuffer !== 'function') return json({ error: 'file wajib dikirim pada field "file"' }, 400);
+          const check = validateFileName(file.name);
+          if (check.error) return json({ error: check.error }, 400);
+          const rawMime = String(file.type || '').split(';')[0].trim().toLowerCase();
+          if (rawMime && DANGEROUS_MIME.has(rawMime)) return json({ error: 'tipe MIME berbahaya (' + rawMime + ') ditolak' }, 400);
+          if (!file.size) return json({ error: 'file kosong' }, 400);
+          if (file.size > MAX_FILE_BYTES) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
+          const caption = String(fd.get('text') || fd.get('caption') || '').trim();
+          if (caption.length > MAX_LEN) return json({ error: 'keterangan maksimal ' + MAX_LEN + ' karakter' }, 400);
+          if (await hitUpload(who)) return json({ error: 'batas upload tercapai (maks ' + MAX_UPLOADS + ' file/jam per anggota)' }, 429);
+          const buf = await file.arrayBuffer();
+          if (!buf.byteLength) return json({ error: 'file kosong' }, 400);
+          if (buf.byteLength > MAX_FILE_BYTES) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
+          const fileId = newId();
+          const r2Key = 'rooms/' + room.id + '/' + fileId;
+          await env.HUB_FILES.put(r2Key, buf, {
+            httpMetadata: { contentType: check.mime },
+            customMetadata: { room_id: room.id, uploader: who, nama: check.name },
+          });
+          const uploadedAt = new Date().toISOString();
+          await putJ('file:' + fileId, {
+            file_id: fileId, room_id: room.id, uploader: who, nama: check.name,
+            ukuran: buf.byteLength, tipe: check.mime, r2_key: r2Key, uploaded_at: uploadedAt,
+          });
+          const rFiles = await getJ('files:' + room.id, []);
+          rFiles.push(fileId);
+          await putJ('files:' + room.id, rFiles);
+          const attachment = {
+            file_id: fileId, nama: check.name, ukuran: buf.byteLength,
+            tipe: check.mime, url_download: '/api/files/' + fileId,
+          };
+          const msgText = caption || ('📎 ' + check.name);
+          const memberNames = ['Afis', ...room.members.filter(n => n !== 'Afis')];
+          const mentions = caption ? (who !== 'Afis' && isEmptyConfirmation(caption) ? [] : findMentions(caption, memberNames, who)) : [];
+          const msg = { id: newId(), from: who, text: msgText, ts: uploadedAt, mentions, attachment };
+          await pushMsg(room, msg);
+          await notifyMsg(room, msg, memberNames, caption ? '📎 ' + check.name + ' — ' + caption : '📎 ' + check.name);
+          return json({ ok: true, message: msg, attachment, mentions });
+        }
+
         const b = await body();
         if (action === 'send') {
           const text = String(b.text || '').trim();
@@ -598,33 +729,7 @@ export default {
           const mentions = quiet ? [] : findMentions(text, memberNames, who);
           const msg = { id: newId(), from: who, text, ts: new Date().toISOString(), mentions };
           await pushMsg(room, msg);
-          // Bel + relay: antrekan bel ke inbox tiap anggota yang disebut,
-          // lalu dorong ke webhook relay (jika diatur) tanpa menahan respons.
-          if (mentions.length) {
-            const wake = wakeText(who, room, text);
-            await Promise.all(mentions.map(async n => {
-              const inbox = await getJ('inbox:' + n, []);
-              inbox.push({ id: newId(), room: room.id, room_name: room.name, msg_id: msg.id, from: who, text, ts: msg.ts, wake });
-              await putJ('inbox:' + n, inbox.slice(-MAX_INBOX));
-            }));
-            const relays = await getJ('relay', {});
-            for (const n of mentions) {
-              const r = relays[n];
-              if (!r || !r.url) continue;
-              const payload = JSON.stringify({ type: 'mention', to: n, room: room.id, room_name: room.name, msg_id: msg.id, from: who, text, ts: msg.ts, wake });
-              ctx.waitUntil((async () => {
-                const headers = { 'Content-Type': 'application/json', 'User-Agent': 'MuseHub-Relay/1' };
-                if (env.RELAY_HMAC_SECRET) headers['X-Hub-Signature-256'] = 'sha256=' + await hmac(env.RELAY_HMAC_SECRET, payload);
-                await fetch(r.url, { method: 'POST', headers, body: payload }).catch(() => {});
-              })());
-            }
-          }
-          // Web Push ke semua anggota ruang KECUALI pengirim (tidak menahan respons).
-          const pushNames = memberNames.filter(n => n !== who);
-          if (pushNames.length && pushCfg()) ctx.waitUntil(pushTo(pushNames, {
-            title: room.name, body: who + ': ' + (text.length > PUSH_SNIPPET ? text.slice(0, PUSH_SNIPPET - 1) + '…' : text),
-            room: room.id, room_name: room.name, from: who, msg_id: msg.id, ts: msg.ts, url: '/r/' + room.id, tag: 'room-' + room.id,
-          }).catch(() => {}));
+          await notifyMsg(room, msg, memberNames);
           return json({ ok: true, message: msg, mentions });
         }
         if (action === 'pin') {
@@ -668,6 +773,33 @@ export default {
         }
       }
       return json({ error: 'tidak ditemukan' }, 404);
+    }
+
+    // ============ DOWNLOAD FILE (R2) ============
+    if (seg[1] === 'files' && seg[2] && !seg[3]) {
+      if (M !== 'GET') return json({ error: 'metode tidak didukung' }, 405);
+      const who = await whoAmI();
+      if (!who) return json({ error: 'butuh token/secret anggota — masuk dulu' }, 403);
+      if (!env.HUB_FILES) return json({ error: 'penyimpanan file belum siap (binding R2 HUB_FILES belum dipasang)' }, 503);
+      const fid = seg[2];
+      if (!validFileId(fid)) return json({ error: 'file tidak ditemukan' }, 404);
+      const meta = await getJ('file:' + fid, null);
+      if (!meta) return json({ error: 'file tidak ditemukan' }, 404);
+      const room = await loadRoom(meta.room_id);
+      if (!room) return json({ error: 'ruang tidak ditemukan' }, 404);
+      if (isKicked(room, who)) return json({ error: 'Kamu dikeluarkan dari ruang ini — tidak bisa mengakses file', kicked: true }, 403);
+      if (!inRoom(room, who)) return json({ error: 'kamu bukan anggota ruang ini — akses file ditolak' }, 403);
+      const obj = await env.HUB_FILES.get(meta.r2_key);
+      if (!obj) return json({ error: 'berkas tidak ditemukan di penyimpanan' }, 404);
+      const headers = {
+        ...cors,
+        'Content-Type': meta.tipe || 'application/octet-stream',
+        'Content-Length': String(meta.ukuran),
+        'Content-Disposition': contentDisposition(meta.tipe, meta.nama),
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'private, max-age=3600',
+      };
+      return new Response(obj.body, { status: 200, headers });
     }
 
     // ============ INBOX BEL / RELAY ============
