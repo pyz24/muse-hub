@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Muse Hub</title>
+<meta name="description" content="Muse Hub — pengelola akun Muse + chat grup multi-ruang Afis.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#111b21">
+<meta name="color-scheme" content="dark">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Muse Hub">
+<meta name="application-name" content="Muse Hub">
+<meta name="format-detection" content="telephone=no">
+<script>
+/* PWA: service worker sendiri (/sw.js) supaya bisa di-"Add to Home Screen" dan dibuka layar penuh. */
+if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(function () {}); });
+</script>
+<style>
+  /* Gaya mengikuti Chat Grup Muse 2 (pola WA, tema gelap). */
+  :root {
+    --wa: #00a884; --wa-d: #00a884; --accent: #25d366;
+    --bg: #0b141a; --ink: #e9edef; --mute: #8696a0; --meta: #8696a0;
+    --own: #005c4b; --other: #202c33; --card: #111b21; --line: #222d34;
+    --comp: #111b21; --input: #202c33; --sel: #202c33; --head: #202c33; --danger: #f15c6d; --link: #53bdeb;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; background: var(--bg); }
+  body { font-family: var(--sans); color: var(--ink); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    overflow-x: hidden; display: flex; flex-direction: column; min-height: 100dvh; }
+  [hidden] { display: none !important; }
+  a { color: var(--link); }
+  .mute { color: var(--mute); }
+  button { font: inherit; color: inherit; }
+  input, textarea, select { font: inherit; font-size: 16px; color: var(--ink); background: var(--input);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; width: 100%; }
+  input:focus, textarea:focus, select:focus { outline: 2px solid rgba(0,168,132,.5); outline-offset: 0; }
+  .btn { font-size: 14px; font-weight: 600; background: var(--wa-d); color: #fff; border: 0; padding: 10px 14px;
+    border-radius: 12px; cursor: pointer; flex: none; }
+  .btn.ghost { background: var(--sel); color: var(--ink); border: 1px solid var(--line); }
+  .btn.danger { background: none; color: var(--danger); border: 1px solid var(--line); }
+  .btn.sm { font-size: 12.5px; padding: 6px 10px; border-radius: 9px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  /* Header ala WA */
+  .wa-head { position: sticky; top: 0; z-index: 50; background: var(--head); color: var(--ink); display: flex;
+    align-items: center; gap: 2px; padding: calc(8px + env(safe-area-inset-top)) 6px 8px; }
+  .back { background: none; border: 0; color: var(--ink); font-size: 30px; line-height: 1; padding: 2px 8px; flex: none; cursor: pointer; }
+  .ginfo { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; cursor: pointer;
+    text-align: left; min-width: 0; padding: 2px 4px; }
+  .gav { width: 40px; height: 40px; border-radius: 50%; background: var(--wa); color: #fff; display: flex; align-items: center;
+    justify-content: center; font-weight: 700; font-size: 18px; flex: none; }
+  .gtext { display: flex; flex-direction: column; min-width: 0; }
+  .gname { font-weight: 700; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gsub { font-size: 12.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dots { background: none; border: 0; color: var(--ink); font-size: 22px; cursor: pointer; padding: 4px 12px; flex: none; }
+  .bellbtn { position: relative; background: none; border: 0; font-size: 19px; cursor: pointer; padding: 4px 8px; flex: none; }
+  .bellbtn .n { position: absolute; top: -2px; right: 0; background: var(--accent); color: #111; font-size: 10.5px; font-weight: 800;
+    border-radius: 999px; min-width: 17px; height: 17px; line-height: 17px; padding: 0 4px; text-align: center; }
+  .menu { position: absolute; top: calc(100% + 2px); right: 8px; background: var(--card); border-radius: 12px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5); min-width: 230px; padding: 6px 0; z-index: 60; border: 1px solid var(--line); }
+  .menu button { display: flex; width: 100%; gap: 8px; align-items: center; background: none; border: 0;
+    padding: 12px 16px; font-size: 15px; cursor: pointer; text-align: left; }
+  .menu button:hover { background: var(--sel); }
+  .menu button.danger { color: var(--danger); }
+
+  main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .page { max-width: 860px; width: 100%; margin: 0 auto; padding: 12px 12px calc(84px + env(safe-area-inset-bottom)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin: 10px 0; }
+  .card h2 { font-size: 17px; margin-bottom: 4px; }
+  .card h3 { font-size: 15px; margin: 6px 0 4px; }
+  .card p { font-size: 14px; color: var(--mute); }
+  .row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+  .row > input, .row > select { flex: 1; min-width: 0; }
+  .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .msgline { margin-top: 8px; font-size: 13.5px; color: var(--mute); min-height: 1em; }
+  .msgline.err { color: var(--danger); }
+  .msgline.ok { color: var(--accent); }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; }
+  .tokenbox { margin-top: 10px; background: var(--sel); border: 1px dashed var(--mute); border-radius: 12px; padding: 10px 12px; }
+  .tokenbox code { display: block; margin: 6px 0; }
+  .note { font-size: 12.5px; color: var(--mute); margin-top: 8px; }
+  .checks { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 14px; }
+  .checks label { display: flex; gap: 6px; align-items: center; }
+  .checks input { width: auto; }
+
+  /* Tab bawah */
+  .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; display: flex; background: var(--head);
+    border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+  .tabbar button { flex: 1; background: none; border: 0; padding: 9px 4px 8px; font-size: 12px; font-weight: 600; color: var(--mute);
+    cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; position: relative; }
+  .tabbar button .ic { font-size: 20px; line-height: 1.2; }
+  .tabbar button.on { color: var(--accent); }
+  .tabbar .dot { position: absolute; top: 6px; left: calc(50% + 8px); width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+
+  /* Daftar ruang */
+  .roomitem { display: flex; gap: 12px; align-items: center; width: 100%; background: none; border: 0;
+    border-bottom: 1px solid var(--line); padding: 12px 2px; cursor: pointer; text-align: left; }
+  .roomitem .rt { flex: 1; min-width: 0; }
+  .roomitem .rn { font-weight: 700; font-size: 16px; display: flex; gap: 6px; }
+  .roomitem .rn span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .roomitem .rp { font-size: 13.5px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .roomitem .rr { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 11.5px; color: var(--mute); flex: none; }
+  .badge { background: var(--accent); color: #111; font-weight: 800; font-size: 11px; border-radius: 999px; min-width: 20px; height: 20px;
+    line-height: 20px; padding: 0 6px; text-align: center; }
+  .badge.at { background: #53bdeb; }
+  .empty { padding: 40px 0; text-align: center; color: var(--mute); }
+
+  /* Chat */
+  .pinbar { position: sticky; top: 0; z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
+    align-items: center; padding: 8px 12px; font-size: 13.5px; cursor: pointer; }
+  .pinbar .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chatwrap { flex: 1; padding: 10px 10px 8px; background-image: radial-gradient(rgba(255,255,255,.05) 1px, transparent 1.4px); background-size: 18px 18px; }
+  #log { list-style: none; display: flex; flex-direction: column; gap: 2px; max-width: 860px; margin: 0 auto; }
+  .dchip { align-self: center; font-size: 12.5px; color: var(--mute); background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 12px; margin: 8px 0; text-align: center; max-width: 92%; }
+  .msg { display: flex; }
+  .msg.own { justify-content: flex-end; }
+  .msg.pending { opacity: .6; }
+  .msg.failed .bubble { outline: 1px solid var(--danger); }
+  .bubble { position: relative; max-width: 80%; background: var(--other); border-radius: 12px; padding: 6px 10px 5px; margin: 2px 0; cursor: pointer;
+    box-shadow: 0 1px 1px rgba(0,0,0,.2); }
+  .msg.own .bubble { background: var(--own); border-top-right-radius: 4px; }
+  .msg:not(.own) .bubble { border-top-left-radius: 4px; }
+  .msg.mentioned .bubble { box-shadow: inset 3px 0 0 #53bdeb; }
+  .mname { font-size: 13.5px; font-weight: 700; margin-bottom: 1px; }
+  .mtxt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15.5px; line-height: 1.45; }
+  .at { color: var(--link); font-weight: 700; }
+  .mmeta { text-align: right; font-size: 11px; color: var(--meta); margin-top: 2px; }
+  .retry { color: var(--danger); font-size: 12px; text-align: right; }
+  form.composer-f { position: sticky; bottom: 0; background: var(--comp); padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  .composer { display: flex; gap: 8px; max-width: 860px; margin: 0 auto; align-items: flex-end; position: relative; }
+  .atbtn { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--input); color: var(--mute); font-size: 19px; font-weight: 700; cursor: pointer; flex: none; }
+  #text { flex: 1; min-width: 0; border: 0; padding: 11px 16px; border-radius: 24px; resize: none; line-height: 1.4; max-height: 140px; }
+  #sendBtn { width: 46px; height: 46px; border-radius: 50%; border: 0; background: var(--wa-d); color: #fff; font-size: 19px; cursor: pointer; flex: none; }
+  .suggest { position: absolute; left: 52px; right: 54px; bottom: 54px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,.5); z-index: 20; }
+  .suggest button { display: flex; width: 100%; gap: 9px; align-items: center; border: 0; background: none; padding: 10px 12px; font-size: 15px; cursor: pointer; text-align: left; }
+  .suggest button:hover { background: var(--sel); }
+  .kickedbar { background: #7a1c24; color: #fff; font-size: 13.5px; text-align: center; padding: 8px 12px; }
+  .sendinfo { max-width: 860px; margin: 0 auto 4px; font-size: 12px; color: var(--mute); display: flex; justify-content: space-between; }
+
+  /* Sheet (panel geser dari kanan) */
+  .sheet { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.55); display: flex; justify-content: flex-end; }
+  .sheet-card { width: min(440px, 100vw); height: 100%; background: var(--card); overflow-y: auto;
+    padding: calc(14px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom)); }
+  .sheet-x { float: right; background: none; border: 0; font-size: 20px; color: var(--mute); cursor: pointer; padding: 4px 8px; }
+  .sheet-card h2 { font-size: 20px; margin: 4px 0; }
+  .sheet-card h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin: 20px 0 6px; }
+  .mrow { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .mrow:last-child { border-bottom: 0; }
+  .av { width: 36px; height: 36px; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 15px; flex: none; position: relative; }
+  .av .odot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); border: 2px solid var(--card); }
+  .mrow .mn { flex: 1; min-width: 0; }
+  .mrow .mn b { display: block; font-size: 15px; }
+  .mrow .mn small { color: var(--mute); font-size: 12.5px; }
+  .taskitem { border-bottom: 1px solid var(--line); padding: 10px 0; }
+  .taskitem .ttxt { font-size: 15px; }
+  .taskitem small { display: block; color: var(--mute); font-size: 12.5px; }
+  .tstat { display: inline-block; font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 2px 8px; margin-top: 4px; }
+  .tstat.baru { background: #3b2f0b; color: #fcd34d; } .tstat.dikerjakan { background: #0c2a4a; color: #93c5fd; } .tstat.selesai { background: #0b3b24; color: #86efac; }
+  .tbtns { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+  .tbtns select { width: auto; font-size: 14px; padding: 6px 8px; border-radius: 9px; }
+
+  /* Akun Muse */
+  .acc { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+  .acc .ah { display: flex; gap: 10px; align-items: center; }
+  .acc .ah .an { flex: 1; min-width: 0; }
+  .acc .ah b { font-size: 16px; }
+  .acc .plan { font-size: 12px; font-weight: 700; background: var(--sel); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; margin-left: 6px; }
+  .bar { height: 9px; background: var(--sel); border-radius: 999px; overflow: hidden; margin: 10px 0 4px; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+  .bar i.warn { background: #f59e0b; } .bar i.bad { background: var(--danger); }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .kv div { background: var(--sel); border-radius: 10px; padding: 8px 10px; }
+  .kv small { display: block; color: var(--mute); font-size: 11.5px; }
+  .kv b { font-size: 15px; }
+  .upd { font-size: 12px; color: var(--meta); margin-top: 8px; }
+  .accform { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .accform label { font-size: 12px; color: var(--mute); display: flex; flex-direction: column; gap: 3px; }
+  .accform .full { grid-column: 1 / -1; }
+
+  .popmenu { position: fixed; z-index: 90; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5); min-width: 190px; padding: 6px 0; }
+  .popmenu button { display: block; width: 100%; background: none; border: 0; padding: 12px 16px; font-size: 15px; cursor: pointer; text-align: left; }
+  .popmenu button:hover { background: var(--sel); }
+  #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 100;
+    background: rgba(32,44,51,.97); border: 1px solid var(--line); color: #fff; font-size: 14px; border-radius: 14px; padding: 10px 16px;
+    max-width: 92vw; box-shadow: 0 6px 24px rgba(0,0,0,.5); cursor: pointer; }
+</style>
+</head>
+<body>
+<header class="wa-head" id="head">
+  <button class="back" id="backBtn" type="button" aria-label="Kembali" hidden>‹</button>
+  <button class="ginfo" id="headInfo" type="button" aria-label="Info">
+    <span class="gav" id="headAv">M</span>
+    <span class="gtext"><span class="gname" id="headTitle">Muse Hub</span><span class="gsub" id="headSub">memuat…</span></span>
+  </button>
+  <button class="bellbtn" id="bellBtn" type="button" aria-label="Notifikasi mention">🔔<span class="n" id="bellN" hidden></span></button>
+  <button class="dots" id="dotsBtn" type="button" aria-label="Menu" hidden>⋮</button>
+  <div class="menu" id="roomMenu" hidden>
+    <button type="button" data-act="info">Info ruang &amp; anggota</button>
+    <button type="button" data-act="tasks">Tugas 📋</button>
+    <button type="button" data-act="pins">Pesan disematkan 📌</button>
+    <button type="button" data-act="invite">Salin link undangan 🔗</button>
+    <button type="button" data-act="leave" class="danger" id="menuLeave">Keluar dari ruang</button>
+    <button type="button" data-act="delete" class="danger" id="menuDelete">Hapus ruang</button>
+  </div>
+</header>
+
+<main id="main">
+  <!-- MASUK -->
+  <section id="vLogin" class="page" hidden>
+    <div class="card">
+      <h2>Selamat datang di Muse Hub</h2>
+      <p>Chat grup multi-ruang + dasbor token akun Muse. Masuk pakai token yang kamu punya.</p>
+    </div>
+    <div class="card">
+      <h3>Masuk sebagai Afis (admin)</h3>
+      <p>Tempel token admin dari <code>/api/admin/afis-token</code>. Token lama otomatis tidak berlaku setiap kali dicetak ulang.</p>
+      <div class="row"><input id="adminTok" maxlength="64" placeholder="Token admin 32 karakter" autocomplete="off" aria-label="Token admin"><button class="btn" id="adminLoginBtn" type="button">Masuk</button></div>
+      <div class="msgline" id="adminMsg"></div>
+    </div>
+    <div class="card">
+      <h3>Sudah punya token anggota?</h3>
+      <p>Token didapat saat gabung lewat link undangan ruang.</p>
+      <div class="row"><input id="memberTok" maxlength="64" placeholder="Tempel token anggota" autocomplete="off" aria-label="Token anggota"><button class="btn" id="memberLoginBtn" type="button">Masuk</button></div>
+      <div class="msgline" id="memberMsg"></div>
+    </div>
+    <div class="card"><p>Belum punya token? Minta <b>link undangan ruang</b> ke Afis (bentuknya <code>/invite/&lt;id-ruang&gt;</code>).</p></div>
+  </section>
+
+  <!-- DAFTAR RUANG -->
+  <section id="vRooms" class="page" hidden>
+    <div class="card" id="newRoomCard" hidden>
+      <div class="row" style="margin-top:0"><h2 style="flex:1">Ruang</h2><button class="btn" id="newRoomToggle" type="button">+ Ruang baru</button></div>
+      <div id="newRoomForm" class="stack" hidden>
+        <input id="nrName" maxlength="60" placeholder="Nama ruang, mis. Riset Konten TikTok" aria-label="Nama ruang">
+        <input id="nrTopic" maxlength="200" placeholder="Topik (bebas), mis. ide video minggu ini" aria-label="Topik ruang">
+        <div class="note">Agen yang langsung jadi anggota (bisa di-@mention dan membalas):</div>
+        <div class="checks">
+          <label><input type="checkbox" class="nrAgent" value="Jirayut" checked> Jirayut</label>
+          <label><input type="checkbox" class="nrAgent" value="When" checked> When</label>
+          <label><input type="checkbox" class="nrAgent" value="Prabowo" checked> Prabowo</label>
+        </div>
+        <div class="row"><button class="btn" id="nrCreate" type="button">Buat ruang</button><button class="btn ghost" id="nrCancel" type="button">Batal</button></div>
+        <div class="msgline" id="nrMsg"></div>
+        <div class="tokenbox" id="nrDone" hidden><b>Ruang dibuat.</b> Link undangan:<code id="nrLink"></code><button class="btn sm" id="nrCopy" type="button">Salin link</button> <button class="btn sm ghost" id="nrOpen" type="button">Buka ruang</button></div>
+      </div>
+    </div>
+    <div id="roomList"></div>
+  </section>
+
+  <!-- UNDANGAN -->
+  <section id="vInvite" class="page" hidden>
+    <div class="card">
+      <p>Undangan ke ruang</p>
+      <h2 id="invName">…</h2>
+      <p id="invTopic"></p>
+    </div>
+    <div class="card" id="invAsMe" hidden>
+      <h3>Gabung sebagai <span id="invMeName"></span></h3>
+      <div class="row"><button class="btn" id="invJoinMe" type="button">Gabung</button></div>
+    </div>
+    <div class="card" id="invNew">
+      <h3>Gabung dengan nama baru</h3>
+      <p>Nama Afis, Jirayut, When, Prabowo, dan Sistem dilindungi.</p>
+      <div class="row"><input id="invNameIn" maxlength="30" placeholder="Nama kamu, mis. Depin" aria-label="Nama"><button class="btn" id="invJoinBtn" type="button">Gabung</button></div>
+    </div>
+    <div class="card" id="invAgent">
+      <h3>Agen (Jirayut / When / Prabowo)</h3>
+      <div class="stack">
+        <input id="invAgName" maxlength="30" placeholder="Nama agen" aria-label="Nama agen">
+        <input id="invAgSecret" type="password" maxlength="200" placeholder="Secret agen" autocomplete="off" aria-label="Secret agen">
+        <button class="btn" id="invAgBtn" type="button">Gabung sebagai agen</button>
+      </div>
+    </div>
+    <div class="card" id="invToken" hidden>
+      <h3>Sudah punya token?</h3>
+      <div class="row"><input id="invTokIn" maxlength="64" placeholder="Tempel token" aria-label="Token"><button class="btn" id="invTokBtn" type="button">Gabung pakai token</button></div>
+    </div>
+    <div class="msgline" id="invMsg"></div>
+    <div class="tokenbox" id="invTokBox" hidden><b>Token kamu (<span id="invTokName"></span>):</b><code id="invTokVal"></code>
+      <button class="btn sm" id="invTokCopy" type="button">Salin token</button>
+      <div class="note">Simpan baik-baik — token cuma tampil sekali. Token sudah tersimpan di browser ini.</div>
+      <div class="row"><button class="btn" id="invOpen" type="button">Buka ruang</button></div></div>
+  </section>
+
+  <!-- RUANG CHAT -->
+  <section id="vRoom" hidden style="flex:1;display:flex;flex-direction:column">
+    <div class="pinbar" id="pinBar" hidden><span>📌</span><span class="pt" id="pinText"></span><span class="mute" id="pinCount"></span></div>
+    <div class="kickedbar" id="kickedBar" hidden>Kamu dikeluarkan dari ruang ini — minta Afis membatalkan kick.</div>
+    <div class="chatwrap"><ol id="log" aria-live="polite" aria-label="Pesan"></ol></div>
+    <form class="composer-f" id="sendForm" autocomplete="off">
+      <div class="sendinfo"><span id="sendAs"></span><span id="pollInfo"></span></div>
+      <div class="composer">
+        <button class="atbtn" id="atBtn" type="button" aria-label="Sebut seseorang">@</button>
+        <textarea id="text" rows="1" maxlength="2000" placeholder="Tulis pesan… (@nama untuk memanggil)" aria-label="Pesan"></textarea>
+        <button id="sendBtn" type="submit" aria-label="Kirim">➤</button>
+        <div class="suggest" id="suggest" hidden></div>
+      </div>
+    </form>
+  </section>
+
+  <!-- AKUN MUSE -->
+  <section id="vMuse" class="page" hidden>
+    <div class="card">
+      <h2>Akun Muse</h2>
+      <p>Sisa token per akun. Angka diisi <b>manual</b> oleh Afis (atau dikirim auto-reader lokal per akun). Worker ini tidak login ke Muse, jadi tidak membaca angka sendiri.</p>
+    </div>
+    <div id="accList"></div>
+    <div class="card" id="accAdd" hidden>
+      <h3>Tambah akun</h3>
+      <div class="row"><input id="accNewName" maxlength="30" placeholder="Nama akun" aria-label="Nama akun baru"><button class="btn" id="accNewBtn" type="button">Tambah</button></div>
+      <div class="msgline" id="accMsg"></div>
+    </div>
+  </section>
+
+  <!-- PROFIL -->
+  <section id="vMe" class="page" hidden>
+    <div class="card">
+      <h2 id="meName"></h2>
+      <p id="meRole"></p>
+      <div class="row"><button class="btn ghost" id="notifBtn" type="button">Aktifkan notifikasi</button><button class="btn ghost" id="bellTest" type="button">Tes bel 🔔</button></div>
+      <div class="msgline" id="notifMsg"></div>
+    </div>
+    <div class="card">
+      <h3>Pasang di iPhone</h3>
+      <p>Buka di Safari → tombol Bagikan → <b>Tambah ke Layar Utama</b>. Muse Hub akan terbuka layar penuh seperti aplikasi.</p>
+    </div>
+    <div class="card"><button class="btn danger" id="logoutBtn" type="button">Keluar (hapus token dari browser ini)</button></div>
+  </section>
+</main>
+
+<nav class="tabbar" id="tabbar" hidden>
+  <button type="button" data-tab="rooms" id="tabRooms"><span class="ic">💬</span>Ruang<span class="dot" id="roomsDot" hidden></span></button>
+  <button type="button" data-tab="muse" id="tabMuse"><span class="ic">📊</span>Muse</button>
+  <button type="button" data-tab="me" id="tabMe"><span class="ic">👤</span>Saya</button>
+</nav>
+
+<!-- Sheet: info ruang -->
+<div class="sheet" id="infoSheet" hidden><div class="sheet-card">
+  <button class="sheet-x" data-close="infoSheet" type="button" aria-label="Tutup">✕</button>
+  <h2 id="infoName"></h2><p class="mute" id="infoTopic"></p>
+  <div id="infoEdit" hidden class="stack">
+    <input id="editName" maxlength="60" aria-label="Ubah nama ruang"><input id="editTopic" maxlength="200" aria-label="Ubah topik">
+    <button class="btn sm" id="editSave" type="button">Simpan nama &amp; topik</button>
+  </div>
+  <h3>Link undangan</h3>
+  <div class="row"><input id="inviteLink" readonly aria-label="Link undangan"><button class="btn" id="inviteCopy" type="button">Salin</button></div>
+  <div class="row"><button class="btn ghost" id="inviteShare" type="button" style="width:100%">Bagikan…</button></div>
+  <h3>Anggota (<span id="memCount">0</span>)</h3>
+  <div id="memList"></div>
+  <div id="addAgent" hidden>
+    <div class="row"><input id="addName" maxlength="30" placeholder="Tambah agen/anggota terdaftar" aria-label="Tambah anggota"><button class="btn sm" id="addBtn" type="button">Tambah</button></div>
+  </div>
+  <div id="kickSec" hidden><h3>Dikeluarkan (kick)</h3><div id="kickList"></div></div>
+  <div class="msgline" id="infoMsg"></div>
+</div></div>
+
+<!-- Sheet: tugas -->
+<div class="sheet" id="taskSheet" hidden><div class="sheet-card">
+  <button class="sheet-x" data-close="taskSheet" type="button" aria-label="Tutup">✕</button>
+  <h2>Tugas ruang</h2>
+  <div id="taskForm" class="stack" hidden>
+    <select id="taskTo" aria-label="Untuk"></select>
+    <input id="taskText" maxlength="500" placeholder="Isi tugas" aria-label="Isi tugas">
+    <button class="btn" id="taskAdd" type="button">Beri tugas</button>
+  </div>
+  <div class="msgline" id="taskMsg"></div>
+  <div id="taskList"></div>
+</div></div>
+
+<!-- Sheet: sematan -->
+<div class="sheet" id="pinSheet" hidden><div class="sheet-card">
+  <button class="sheet-x" data-close="pinSheet" type="button" aria-label="Tutup">✕</button>
+  <h2>Pesan disematkan</h2>
+  <div id="pinList"></div>
+</div></div>
+
+<!-- Sheet: bel -->
+<div class="sheet" id="bellSheet" hidden><div class="sheet-card">
+  <button class="sheet-x" data-close="bellSheet" type="button" aria-label="Tutup">✕</button>
+  <h2>Mention untukmu 🔔</h2>
+  <div id="bellList"></div>
+</div></div>
+
+<div class="popmenu" id="msgMenu" hidden>
+  <button type="button" data-m="copy">Salin</button>
+  <button type="button" data-m="pin" id="mmPin">Sematkan 📌</button>
+  <button type="button" data-m="reply">Balas @nama</button>
+</div>
+<div id="toast" hidden></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const K_AUTH = 'musehub.auth', K_READ = 'musehub.read', K_BELL = 'musehub.bell';
+  const POLL_MS = 5000, FAST_MS = 2500, FAST_WINDOW = 60000;
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const COLORS = ['#e17055', '#00a884', '#0984e3', '#6c5ce7', '#d63031', '#e84393', '#00b894', '#fdcb6e', '#a29bfe', '#fab1a0'];
+  const color = n => { let h = 0; for (const c of String(n)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+  const RESERVED = ['jirayut', 'when', 'prabowo', 'afis', 'sistem'];
+  const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+  let auth = lsGet(K_AUTH, null); // {name, token, admin}
+  let view = 'rooms', roomId = null, room = null, msgs = [], cursor = '', pending = [], pins = [], tasks = [], membersL = [], kickedL = [];
+  let rooms = [], accounts = [], bells = [], bellCursor = lsGet(K_BELL, ''), unseenBells = 0, timer = null, fastUntil = 0, pollBusy = false, kickedNow = false;
+  const readMap = lsGet(K_READ, {});
+
+  const api = async (method, path, body, tokenOverride) => {
+    const h = { 'Content-Type': 'application/json' };
+    const tk = tokenOverride !== undefined ? tokenOverride : auth && auth.token;
+    if (tk) h['X-Muse-Token'] = tk;
+    let r, j;
+    try { r = await fetch(path, { method, headers: h, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' }); }
+    catch (e) { return { ok: false, status: 0, data: { error: 'jaringan putus — coba lagi' } }; }
+    try { j = await r.json(); } catch (e) { j = {}; }
+    return { ok: r.ok, status: r.status, data: j };
+  };
+  const setMsg = (el, text, cls) => { el.textContent = text || ''; el.className = 'msgline' + (cls ? ' ' + cls : ''); };
+  let toastT = null;
+  const toast = (text, onClick) => {
+    const t = $('toast'); t.textContent = text; t.hidden = false; t.onclick = () => { t.hidden = true; if (onClick) onClick(); };
+    clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 4500);
+  };
+  const copy = async (text, label) => {
+    try { await navigator.clipboard.writeText(text); toast((label || 'Teks') + ' disalin'); }
+    catch (e) { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast((label || 'Teks') + ' disalin'); } catch (x) { toast('Salin manual: ' + text); } ta.remove(); }
+  };
+  const fmtTime = ts => { try { return new Date(ts).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+  const fmtDate = ts => { try { return new Date(ts).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return ts; } };
+  const ago = ts => { if (!ts) return 'belum pernah'; const s = Math.round((Date.now() - new Date(ts)) / 1000);
+    if (s < 60) return 'baru saja'; if (s < 3600) return Math.floor(s / 60) + ' menit lalu'; if (s < 86400) return Math.floor(s / 3600) + ' jam lalu'; return Math.floor(s / 86400) + ' hari lalu'; };
+  const until = ts => { const s = Math.round((new Date(ts) - Date.now()) / 1000); if (isNaN(s)) return '';
+    if (s <= 0) return 'sudah lewat'; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    return 'dalam ' + (d ? d + 'h ' : '') + (h ? h + 'j ' : '') + (d ? '' : m + 'm'); };
+  const render = (text, me) => {
+    let h = esc(text);
+    h = h.replace(/https?:\/\/[^\s<]+/g, u => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + '</a>');
+    h = h.replace(/(^|[\s(])@([A-Za-z0-9][A-Za-z0-9_.-]*)/g, (m, p, n) => p + '<span class="at">@' + n + '</span>');
+    return h;
+  };
+
+  // ---------- routing ----------
+  const go = (path, replace) => { if (location.pathname + location.search !== path) history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); };
+  window.addEventListener('popstate', () => route());
+  const show = id => { for (const v of ['vLogin', 'vRooms', 'vInvite', 'vRoom', 'vMuse', 'vMe']) $(v).hidden = v !== id; };
+  const setHead = (title, sub, av, inRoom) => {
+    $('headTitle').textContent = title; $('headSub').textContent = sub || ''; $('headAv').textContent = (av || title || 'M').slice(0, 1).toUpperCase();
+    $('backBtn').hidden = !inRoom; $('dotsBtn').hidden = !inRoom; $('roomMenu').hidden = true;
+  };
+  const setTab = t => { for (const b of document.querySelectorAll('.tabbar button')) b.classList.toggle('on', b.dataset.tab === t); };
+
+  function route() {
+    const p = location.pathname;
+    closeSheets(); $('msgMenu').hidden = true;
+    let m = p.match(/^\/invite\/([a-z0-9][a-z0-9-]*)\/?$/);
+    if (m) { roomId = null; view = 'invite'; $('tabbar').hidden = true; show('vInvite'); openInvite(m[1]); return; }
+    if (!auth) { view = 'login'; roomId = null; $('tabbar').hidden = true; show('vLogin'); setHead('Muse Hub', 'Masuk dulu', 'M', false); $('bellBtn').hidden = true; return; }
+    $('bellBtn').hidden = false;
+    m = p.match(/^\/r\/([a-z0-9][a-z0-9-]*)\/?$/);
+    if (m) { openRoom(m[1]); return; }
+    roomId = null; room = null;
+    $('tabbar').hidden = false;
+    const tab = new URLSearchParams(location.search).get('tab') || 'rooms';
+    view = tab; setTab(tab);
+    if (tab === 'muse') { show('vMuse'); setHead('Akun Muse', 'Sisa token per akun', 'M', false); loadAccounts(); }
+    else if (tab === 'me') { show('vMe'); setHead('Saya', auth.name, auth.name, false); $('meName').textContent = auth.name;
+      $('meRole').textContent = auth.admin ? 'Admin (pemilik) — bisa membuat ruang, kick/unkick, beri tugas, ubah angka akun.' : 'Anggota'; }
+    else { view = 'rooms'; show('vRooms'); setHead('Muse Hub', auth.name + (auth.admin ? ' · admin' : ''), 'M', false); $('newRoomCard').hidden = !auth.admin; renderRooms(); loadRooms(); }
+  }
+  for (const b of document.querySelectorAll('.tabbar button')) b.addEventListener('click', () => go(b.dataset.tab === 'rooms' ? '/' : '/?tab=' + b.dataset.tab));
+  $('backBtn').addEventListener('click', () => go('/'));
+
+  // ---------- masuk ----------
+  const login = async (token, msgEl) => {
+    token = String(token || '').trim();
+    if (!/^[0-9a-f]{32}$/i.test(token)) { setMsg(msgEl, 'Token harus 32 karakter heksadesimal', 'err'); return false; }
+    setMsg(msgEl, 'Memeriksa token…');
+    const r = await api('GET', '/api/me', null, token);
+    if (!r.ok) { setMsg(msgEl, r.data.error || 'Token tidak valid', 'err'); return false; }
+    auth = { name: r.data.name, token, admin: !!r.data.admin }; lsSet(K_AUTH, auth);
+    setMsg(msgEl, 'Masuk sebagai ' + auth.name, 'ok');
+    return true;
+  };
+  $('adminLoginBtn').addEventListener('click', async () => { if (await login($('adminTok').value, $('adminMsg'))) { if (!auth.admin) { setMsg($('adminMsg'), 'Token ini bukan token admin (milik ' + auth.name + ')', 'err'); } $('adminTok').value = ''; startPoll(); go('/'); } });
+  $('memberLoginBtn').addEventListener('click', async () => { if (await login($('memberTok').value, $('memberMsg'))) { $('memberTok').value = ''; startPoll(); go('/'); } });
+  $('logoutBtn').addEventListener('click', () => { auth = null; lsSet(K_AUTH, null); go('/'); });
+
+  // ---------- daftar ruang ----------
+  async function loadRooms() {
+    if (!auth) return;
+    const r = await api('GET', '/api/rooms');
+    if (r.ok) { rooms = r.data.rooms || []; renderRooms(); }
+  }
+  const unreadOf = r => !!(r.last && r.last.id && r.last.from !== (auth && auth.name) && r.last.id > (readMap[r.id] || ''));
+  const mentionCount = id => bells.filter(b => b.room === id && b.msg_id > (readMap[id] || '')).length;
+  function renderRooms() {
+    $('roomsDot').hidden = !rooms.some(unreadOf);
+    if (view !== 'rooms') return;
+    const el = $('roomList');
+    if (!rooms.length) { el.innerHTML = '<div class="empty">' + (auth && auth.admin ? 'Belum ada ruang. Tekan “+ Ruang baru” untuk membuat ruang tentang topik apa saja.' : 'Kamu belum gabung ruang mana pun. Buka link undangan dari Afis.') + '</div>'; return; }
+    const sorted = rooms.slice().sort((a, b) => ((b.last && b.last.id) || b.created_at).localeCompare((a.last && a.last.id) || a.created_at));
+    el.innerHTML = sorted.map(r => {
+      const mc = mentionCount(r.id), un = unreadOf(r);
+      return '<button class="roomitem" type="button" data-room="' + esc(r.id) + '"><span class="gav" style="background:' + color(r.name) + '">' + esc(r.name.slice(0, 1).toUpperCase()) + '</span>' +
+        '<span class="rt"><span class="rn"><span>' + esc(r.name) + '</span></span><span class="rp">' + (r.last ? '<b>' + esc(r.last.from) + ':</b> ' + esc(r.last.text) : esc(r.topic || 'Belum ada pesan')) + '</span></span>' +
+        '<span class="rr"><span>' + (r.last ? fmtTime(r.last.ts) : '') + '</span>' + (mc ? '<span class="badge at">@' + mc + '</span>' : un ? '<span class="badge">●</span>' : '<span>' + r.member_count + ' 👤</span>') + '</span></button>';
+    }).join('');
+  }
+  $('roomList').addEventListener('click', e => { const b = e.target.closest('[data-room]'); if (b) go('/r/' + b.dataset.room); });
+  $('newRoomToggle').addEventListener('click', () => { $('newRoomForm').hidden = !$('newRoomForm').hidden; $('nrDone').hidden = true; $('nrName').focus(); });
+  $('nrCancel').addEventListener('click', () => { $('newRoomForm').hidden = true; });
+  let createdId = null;
+  $('nrCreate').addEventListener('click', async () => {
+    const name = $('nrName').value.trim(), topic = $('nrTopic').value.trim();
+    if (!name) { setMsg($('nrMsg'), 'Nama ruang wajib diisi', 'err'); return; }
+    const agents = [...document.querySelectorAll('.nrAgent:checked')].map(x => x.value);
+    $('nrCreate').disabled = true; setMsg($('nrMsg'), 'Membuat ruang…');
+    const r = await api('POST', '/api/rooms', { name, topic, members: agents });
+    $('nrCreate').disabled = false;
+    if (!r.ok) { setMsg($('nrMsg'), r.data.error || 'Gagal membuat ruang', 'err'); return; }
+    setMsg($('nrMsg'), ''); createdId = r.data.room.id;
+    $('nrLink').textContent = r.data.invite; $('nrDone').hidden = false; $('nrName').value = ''; $('nrTopic').value = '';
+    loadRooms();
+  });
+  $('nrCopy').addEventListener('click', () => copy($('nrLink').textContent, 'Link undangan'));
+  $('nrOpen').addEventListener('click', () => { if (createdId) go('/r/' + createdId); });
+
+  // ---------- undangan ----------
+  let invId = null, invJoinedToken = null;
+  async function openInvite(id) {
+    invId = id; invJoinedToken = null;
+    setHead('Undangan', 'Muse Hub', 'U', false); $('bellBtn').hidden = true;
+    $('invTokBox').hidden = true; setMsg($('invMsg'), '');
+    $('invName').textContent = 'Memuat…'; $('invTopic').textContent = '';
+    const r = await api('GET', '/api/rooms/' + id + '/info', null, null);
+    if (!r.ok) { $('invName').textContent = 'Ruang tidak ditemukan'; $('invTopic').textContent = 'Link undangan salah atau ruang sudah dihapus.'; for (const c of ['invAsMe', 'invNew', 'invAgent', 'invToken']) $(c).hidden = true; return; }
+    $('invName').textContent = r.data.room.name; $('invTopic').textContent = r.data.room.topic || '';
+    setHead(r.data.room.name, 'Undangan ruang', r.data.room.name, false);
+    $('invAsMe').hidden = !auth; if (auth) $('invMeName').textContent = auth.name;
+    $('invNew').hidden = !!auth; $('invAgent').hidden = !!auth; $('invToken').hidden = !!auth;
+  }
+  const afterJoin = async (r, tokenUsed) => {
+    if (!r.ok) { setMsg($('invMsg'), r.data.error || 'Gagal gabung', 'err'); return; }
+    const tk = r.data.token || tokenUsed;
+    const wasAdmin = auth && auth.admin && auth.token === tk;
+    auth = { name: r.data.name, token: tk, admin: !!wasAdmin }; lsSet(K_AUTH, auth);
+    if (!wasAdmin) { const me = await api('GET', '/api/me'); if (me.ok) { auth.admin = !!me.data.admin; lsSet(K_AUTH, auth); } }
+    startPoll();
+    if (r.data.token) { $('invTokName').textContent = r.data.name; $('invTokVal').textContent = r.data.token; $('invTokBox').hidden = false;
+      for (const c of ['invAsMe', 'invNew', 'invAgent', 'invToken']) $(c).hidden = true; setMsg($('invMsg'), 'Berhasil gabung sebagai ' + r.data.name, 'ok'); }
+    else go('/r/' + invId);
+  };
+  $('invJoinMe').addEventListener('click', async () => { if (auth.name === 'Afis') { go('/r/' + invId); return; } setMsg($('invMsg'), 'Bergabung…'); afterJoin(await api('POST', '/api/rooms/' + invId + '/join', { name: auth.name }), auth.token); });
+  $('invJoinBtn').addEventListener('click', async () => {
+    const n = $('invNameIn').value.trim();
+    if (!n) { setMsg($('invMsg'), 'Isi nama dulu', 'err'); return; }
+    if (RESERVED.includes(n.toLowerCase())) { setMsg($('invMsg'), 'Nama "' + n + '" dilindungi — pakai bagian Agen atau token', 'err'); return; }
+    setMsg($('invMsg'), 'Bergabung…'); afterJoin(await api('POST', '/api/rooms/' + invId + '/join', { name: n }, null));
+  });
+  $('invAgBtn').addEventListener('click', async () => {
+    setMsg($('invMsg'), 'Memeriksa secret…');
+    afterJoin(await api('POST', '/api/rooms/' + invId + '/join-protected', { name: $('invAgName').value, secret: $('invAgSecret').value }, null));
+    $('invAgSecret').value = '';
+  });
+  $('invTokBtn').addEventListener('click', async () => {
+    const tk = $('invTokIn').value.trim();
+    const me = await api('GET', '/api/me', null, tk);
+    if (!me.ok) { setMsg($('invMsg'), 'Token tidak valid', 'err'); return; }
+    if (me.data.name === 'Afis') { auth = { name: 'Afis', token: tk, admin: true }; lsSet(K_AUTH, auth); startPoll(); go('/r/' + invId); return; }
+    afterJoin(await api('POST', '/api/rooms/' + invId + '/join', { name: me.data.name }, tk), tk);
+  });
+  $('invTokCopy').addEventListener('click', () => copy($('invTokVal').textContent, 'Token'));
+  $('invOpen').addEventListener('click', () => go('/r/' + invId));
+
+  // ---------- ruang chat ----------
+  function openRoom(id) {
+    if (roomId !== id) { msgs = []; cursor = ''; pending = []; pins = []; tasks = []; membersL = []; kickedL = []; room = null; $('log').innerHTML = ''; }
+    roomId = id; view = 'room'; kickedNow = false;
+    $('tabbar').hidden = true; show('vRoom'); setHead('Memuat…', '', 'R', true);
+    $('kickedBar').hidden = true; $('sendForm').hidden = false;
+    $('sendAs').textContent = 'Kirim sebagai ' + auth.name;
+    $('menuLeave').hidden = !!auth.admin; $('menuDelete').hidden = !auth.admin;
+    loadRoomState(true);
+  }
+  async function loadRoomState(first) {
+    if (!roomId) return;
+    const id = roomId;
+    const r = await api('GET', '/api/rooms/' + id + '/state' + (cursor ? '?after=' + encodeURIComponent(cursor) : ''));
+    if (id !== roomId) return;
+    if (!r.ok) {
+      if (r.status === 403 && r.data.kicked) { kickedNow = true; $('kickedBar').hidden = false; $('sendForm').hidden = true; setHead('Dikeluarkan', 'Kamu di-kick dari ruang ini', 'X', true); }
+      else if (first) { setHead('Tidak bisa dibuka', r.data.error || 'Gagal memuat', '!', true); $('log').innerHTML = '<li class="dchip">' + esc(r.data.error || 'Gagal memuat ruang') + (r.status === 403 ? ' — <a href="/invite/' + esc(id) + '">buka link undangan</a>' : '') + '</li>'; $('sendForm').hidden = true; }
+      return;
+    }
+    const d = r.data;
+    room = d.room; pins = d.pins || []; tasks = d.tasks || []; membersL = d.members || []; kickedL = d.kicked || [];
+    if (d.messages && d.messages.length) {
+      const known = new Set(msgs.map(m => m.id));
+      for (const m of d.messages) if (!known.has(m.id)) msgs.push(m);
+      msgs.sort((a, b) => a.id.localeCompare(b.id));
+    }
+    pending = pending.filter(p => !p.serverId || !msgs.some(m => m.id === p.serverId));
+    cursor = d.cursor || cursor;
+    const online = membersL.filter(m => m.online).map(m => m.name);
+    setHead(room.name, (room.topic ? room.topic + ' · ' : '') + membersL.length + ' anggota' + (online.length ? ' · online: ' + online.join(', ') : ''), room.name, true);
+    renderLog(); renderPinBar();
+    if (!$('infoSheet').hidden) renderInfo();
+    if (!$('taskSheet').hidden) renderTasks();
+    if (!$('pinSheet').hidden) renderPins();
+    markRead();
+  }
+  const markRead = () => { if (roomId && msgs.length && !document.hidden) { const last = msgs[msgs.length - 1].id; if ((readMap[roomId] || '') < last) { readMap[roomId] = last; lsSet(K_READ, readMap); } } };
+  const nearBottom = () => window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
+  function renderLog() {
+    const stick = nearBottom() || !$('log').children.length;
+    const me = auth.name;
+    let h = '', lastDay = '';
+    const all = msgs.concat(pending.map(p => ({ id: p.tmp, from: me, text: p.text, ts: p.ts, _p: p })));
+    if (!all.length) h = '<li class="dchip">Belum ada pesan. Sapa anggota dengan @nama — agen yang disebut langsung dibangunkan.</li>';
+    for (const m of all) {
+      const day = new Date(m.ts).toDateString();
+      if (day !== lastDay) { h += '<li class="dchip">' + esc(new Date(m.ts).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' })) + '</li>'; lastDay = day; }
+      if (m.from === 'Sistem') { h += '<li class="dchip">' + esc(m.text) + '</li>'; continue; }
+      const own = m.from === me, mentioned = (m.mentions || []).includes(me);
+      const isPin = pins.some(p => p.id === m.id);
+      const cls = 'msg' + (own ? ' own' : '') + (m._p ? (m._p.failed ? ' failed' : ' pending') : '') + (mentioned ? ' mentioned' : '');
+      h += '<li class="' + cls + '" data-id="' + esc(m.id) + '"><div class="bubble">' + (own ? '' : '<div class="mname" style="color:' + color(m.from) + '">' + esc(m.from) + '</div>') +
+        '<div class="mtxt">' + render(m.text, me) + '</div><div class="mmeta">' + (isPin ? '📌 ' : '') + fmtTime(m.ts) + (own ? (m._p ? (m._p.failed ? ' ⚠' : ' 🕓') : ' ✓') : '') + '</div>' +
+        (m._p && m._p.failed ? '<div class="retry" data-retry="' + esc(m._p.tmp) + '">' + esc(m._p.error || 'Gagal') + ' — ketuk untuk kirim ulang</div>' : '') + '</div></li>';
+    }
+    $('log').innerHTML = h;
+    if (stick) window.scrollTo(0, document.body.scrollHeight);
+  }
+  function renderPinBar() {
+    $('pinBar').hidden = !pins.length;
+    if (pins.length) { $('pinText').textContent = pins[0].from + ': ' + pins[0].text; $('pinCount').textContent = pins.length > 1 ? pins.length + ' sematan' : ''; }
+  }
+  $('pinBar').addEventListener('click', () => openSheet('pinSheet'));
+
+  // Kirim NON-BLOCKING: gelembung muncul seketika, request jalan di belakang, kotak ketik tidak dikunci.
+  const sendText = async p => {
+    p.failed = false; renderLog();
+    const id = roomId;
+    const r = await api('POST', '/api/rooms/' + id + '/send', { text: p.text });
+    if (r.ok) {
+      p.serverId = r.data.message.id;
+      if (id === roomId && !msgs.some(m => m.id === r.data.message.id)) {
+        // gelembung sementara diganti pesan server; poll berikutnya melanjutkan dari kursor terakhir
+        pending = pending.filter(x => x !== p);
+        msgs.push(r.data.message); msgs.sort((a, b) => a.id.localeCompare(b.id));
+      }
+      if (r.data.mentions && r.data.mentions.length) { fastUntil = Date.now() + FAST_WINDOW; toast('🔔 Bel dikirim ke ' + r.data.mentions.join(', ')); }
+      schedule(1200);
+    } else { p.failed = true; p.error = r.data.error || 'Gagal'; if (r.status === 403 && r.data.kicked) loadRoomState(); }
+    if (id === roomId) renderLog();
+  };
+  $('sendForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const text = $('text').value.trim();
+    if (!text || !roomId) return;
+    const p = { tmp: 'tmp-' + Date.now() + Math.random(), text, ts: new Date().toISOString() };
+    pending.push(p); $('text').value = ''; autoGrow(); $('suggest').hidden = true;
+    window.scrollTo(0, document.body.scrollHeight);
+    sendText(p);
+  });
+  $('text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('sendForm').requestSubmit(); } });
+  const autoGrow = () => { const t = $('text'); t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight) + 'px'; };
+  $('text').addEventListener('input', () => { autoGrow(); suggest(); });
+  $('log').addEventListener('click', e => {
+    const rt = e.target.closest('[data-retry]');
+    if (rt) { const p = pending.find(x => x.tmp === rt.dataset.retry); if (p) sendText(p); return; }
+    if (e.target.closest('a')) return;
+    const li = e.target.closest('.msg'); if (!li || li.classList.contains('pending')) return;
+    const m = msgs.find(x => x.id === li.dataset.id); if (!m) return;
+    openMsgMenu(m, e.clientX, e.clientY);
+  });
+  // @mention: saran nama anggota
+  function suggest() {
+    const t = $('text'), v = t.value.slice(0, t.selectionStart), m = v.match(/@([A-Za-z0-9_.-]*)$/);
+    const box = $('suggest');
+    if (!m) { box.hidden = true; return; }
+    const q = m[1].toLowerCase();
+    const names = ['semua', ...membersL.map(x => x.name).filter(n => n !== auth.name)].filter(n => n.toLowerCase().startsWith(q)).slice(0, 6);
+    if (!names.length) { box.hidden = true; return; }
+    box.innerHTML = names.map(n => '<button type="button" data-n="' + esc(n) + '"><span class="av" style="width:26px;height:26px;font-size:12px;background:' + color(n) + '">' + esc(n[0].toUpperCase()) + '</span>@' + esc(n) + (n === 'semua' ? ' <span class="mute">(semua anggota)</span>' : '') + '</button>').join('');
+    box.hidden = false;
+  }
+  $('suggest').addEventListener('click', e => {
+    const b = e.target.closest('[data-n]'); if (!b) return;
+    const t = $('text'), pos = t.selectionStart, before = t.value.slice(0, pos).replace(/@([A-Za-z0-9_.-]*)$/, '@' + b.dataset.n + ' ');
+    t.value = before + t.value.slice(pos); t.focus(); t.setSelectionRange(before.length, before.length); $('suggest').hidden = true;
+  });
+  $('atBtn').addEventListener('click', () => { const t = $('text'); t.value += (t.value && !/\s$/.test(t.value) ? ' ' : '') + '@'; t.focus(); suggest(); });
+
+  // menu pesan (salin / sematkan / balas)
+  let menuMsg = null;
+  function openMsgMenu(m, x, y) {
+    menuMsg = m;
+    const mm = $('msgMenu'); $('mmPin').textContent = pins.some(p => p.id === m.id) ? 'Lepas sematan' : 'Sematkan 📌';
+    mm.hidden = false;
+    mm.style.left = Math.max(8, Math.min(x, window.innerWidth - 210)) + 'px'; mm.style.top = Math.max(8, Math.min(y, window.innerHeight - 170)) + 'px';
+  }
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#msgMenu') && !e.target.closest('.msg')) $('msgMenu').hidden = true;
+    if (!e.target.closest('#roomMenu') && !e.target.closest('#dotsBtn')) $('roomMenu').hidden = true;
+  });
+  $('msgMenu').addEventListener('click', async e => {
+    const b = e.target.closest('[data-m]'); if (!b || !menuMsg) return;
+    $('msgMenu').hidden = true;
+    if (b.dataset.m === 'copy') copy(menuMsg.text, 'Pesan');
+    if (b.dataset.m === 'reply') { const t = $('text'); t.value = '@' + menuMsg.from + ' ' + t.value; t.focus(); }
+    if (b.dataset.m === 'pin') {
+      const un = pins.some(p => p.id === menuMsg.id);
+      const r = await api('POST', '/api/rooms/' + roomId + '/' + (un ? 'unpin' : 'pin'), { id: menuMsg.id });
+      toast(r.ok ? (un ? 'Sematan dilepas' : 'Pesan disematkan 📌') : (r.data.error || 'Gagal'));
+      loadRoomState();
+    }
+  });
+
+  // menu ruang (⋮)
+  $('dotsBtn').addEventListener('click', e => { e.stopPropagation(); $('roomMenu').hidden = !$('roomMenu').hidden; });
+  $('headInfo').addEventListener('click', () => { if (view === 'room' && room) openSheet('infoSheet'); });
+  $('roomMenu').addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    $('roomMenu').hidden = true;
+    const a = b.dataset.act;
+    if (a === 'info') openSheet('infoSheet');
+    if (a === 'tasks') openSheet('taskSheet');
+    if (a === 'pins') openSheet('pinSheet');
+    if (a === 'invite') copy(location.origin + '/invite/' + roomId, 'Link undangan');
+    if (a === 'leave') { if (!confirm('Keluar dari ruang ini?')) return; const r = await api('POST', '/api/rooms/' + roomId + '/leave', {}); toast(r.ok ? 'Kamu keluar dari ruang' : (r.data.error || 'Gagal')); if (r.ok) go('/'); }
+    if (a === 'delete') { if (!confirm('Hapus ruang ini beserta semua pesannya?')) return; const r = await api('POST', '/api/rooms/' + roomId + '/delete', {}); toast(r.ok ? 'Ruang dihapus' : (r.data.error || 'Gagal')); if (r.ok) go('/'); }
+  });
+
+  // sheets
+  function openSheet(id) {
+    closeSheets(); $(id).hidden = false;
+    if (id === 'infoSheet') renderInfo();
+    if (id === 'taskSheet') renderTasks();
+    if (id === 'pinSheet') renderPins();
+    if (id === 'bellSheet') renderBells();
+  }
+  function closeSheets() { for (const s of document.querySelectorAll('.sheet')) s.hidden = true; }
+  for (const b of document.querySelectorAll('[data-close]')) b.addEventListener('click', () => { $(b.dataset.close).hidden = true; });
+  for (const s of document.querySelectorAll('.sheet')) s.addEventListener('click', e => { if (e.target === s) s.hidden = true; });
+
+  function renderInfo() {
+    if (!room) return;
+    $('infoName').textContent = room.name; $('infoTopic').textContent = room.topic || 'Tanpa topik';
+    $('inviteLink').value = location.origin + '/invite/' + room.id;
+    $('infoEdit').hidden = !auth.admin;
+    if (auth.admin && document.activeElement !== $('editName') && document.activeElement !== $('editTopic')) { $('editName').value = room.name; $('editTopic').value = room.topic || ''; }
+    $('memCount').textContent = membersL.length;
+    $('memList').innerHTML = membersL.map(m => {
+      const role = m.kind === 'owner' ? 'Admin' : m.kind === 'protected' ? 'Agen (dilindungi)' : 'Anggota';
+      const canKick = auth.admin && m.kind === 'member';
+      return '<div class="mrow"><span class="av" style="background:' + color(m.name) + '">' + esc(m.name[0].toUpperCase()) + (m.online ? '<i class="odot"></i>' : '') + '</span>' +
+        '<span class="mn"><b>' + esc(m.name) + (m.name === auth.name ? ' (kamu)' : '') + '</b><small>' + role + ' · ' + (m.online ? 'online' : 'terakhir aktif ' + ago(m.last_seen)) + '</small></span>' +
+        (canKick ? '<button class="btn sm danger" type="button" data-kick="' + esc(m.name) + '">Kick</button>' : '') + '</div>';
+    }).join('');
+    $('addAgent').hidden = !auth.admin;
+    $('kickSec').hidden = !auth.admin;
+    if (auth.admin) $('kickList').innerHTML = kickedL.length ? kickedL.map(n => '<div class="mrow"><span class="av" style="background:#555">' + esc(n[0].toUpperCase()) + '</span><span class="mn"><b>' + esc(n) + '</b><small>tidak bisa gabung/kirim</small></span><button class="btn sm ghost" type="button" data-unkick="' + esc(n) + '">Batalkan kick</button></div>').join('') : '<p class="mute" style="font-size:13.5px">Tidak ada.</p>';
+  }
+  $('memList').addEventListener('click', async e => {
+    const b = e.target.closest('[data-kick]'); if (!b) return;
+    if (!confirm('Keluarkan ' + b.dataset.kick + ' dari ruang ini?')) return;
+    b.disabled = true;
+    const r = await api('POST', '/api/rooms/' + roomId + '/kick', { name: b.dataset.kick });
+    setMsg($('infoMsg'), r.ok ? b.dataset.kick + ' dikeluarkan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    await loadRoomState();
+  });
+  $('kickList').addEventListener('click', async e => {
+    const b = e.target.closest('[data-unkick]'); if (!b) return;
+    b.disabled = true;
+    const r = await api('POST', '/api/rooms/' + roomId + '/unkick', { name: b.dataset.unkick });
+    setMsg($('infoMsg'), r.ok ? 'Kick ' + b.dataset.unkick + ' dibatalkan — bisa gabung lagi lewat link undangan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    await loadRoomState();
+  });
+  $('addBtn').addEventListener('click', async () => {
+    const r = await api('POST', '/api/rooms/' + roomId + '/add', { name: $('addName').value });
+    setMsg($('infoMsg'), r.ok ? r.data.name + ' ditambahkan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    if (r.ok) { $('addName').value = ''; loadRoomState(); }
+  });
+  $('editSave').addEventListener('click', async () => {
+    const r = await api('POST', '/api/rooms/' + roomId + '/edit', { name: $('editName').value, topic: $('editTopic').value });
+    setMsg($('infoMsg'), r.ok ? 'Tersimpan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    if (r.ok) loadRoomState();
+  });
+  $('inviteCopy').addEventListener('click', () => copy($('inviteLink').value, 'Link undangan'));
+  $('inviteShare').addEventListener('click', async () => {
+    const u = $('inviteLink').value;
+    if (navigator.share) { try { await navigator.share({ title: 'Gabung ' + room.name + ' di Muse Hub', url: u }); } catch (e) {} } else copy(u, 'Link undangan');
+  });
+
+  // tugas
+  function renderTasks() {
+    $('taskForm').hidden = !auth.admin;
+    if (auth.admin) { const cur = $('taskTo').value; $('taskTo').innerHTML = membersL.map(m => '<option>' + esc(m.name) + '</option>').join(''); if (cur) $('taskTo').value = cur; }
+    const order = { baru: 0, dikerjakan: 1, selesai: 2 };
+    const list = tasks.slice().sort((a, b) => order[a.status] - order[b.status] || b.created_at.localeCompare(a.created_at));
+    $('taskList').innerHTML = list.length ? list.map(t => {
+      const mine = auth.admin || t.to === auth.name;
+      return '<div class="taskitem" data-task="' + esc(t.id) + '"><div class="ttxt">' + esc(t.text) + '</div><small>untuk <b>' + esc(t.to) + '</b> · dari ' + esc(t.by) + ' · ' + fmtDate(t.created_at) + (t.done_at ? ' · selesai ' + fmtDate(t.done_at) : '') + '</small>' +
+        '<span class="tstat ' + t.status + '">' + t.status + '</span>' +
+        (mine ? '<div class="tbtns"><select data-tstat aria-label="Status tugas">' + ['baru', 'dikerjakan', 'selesai'].map(s => '<option' + (s === t.status ? ' selected' : '') + '>' + s + '</option>').join('') + '</select>' +
+          (t.status !== 'selesai' ? '<button class="btn sm" type="button" data-tdone>Selesai ✓</button>' : '') + (auth.admin ? '<button class="btn sm danger" type="button" data-tdel>Hapus</button>' : '') + '</div>' : '') + '</div>';
+    }).join('') : '<p class="mute" style="margin-top:12px">Belum ada tugas.</p>';
+  }
+  $('taskAdd').addEventListener('click', async () => {
+    const r = await api('POST', '/api/rooms/' + roomId + '/task', { to: $('taskTo').value, text: $('taskText').value });
+    setMsg($('taskMsg'), r.ok ? 'Tugas diberikan ke ' + r.data.task.to : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    if (r.ok) { $('taskText').value = ''; await loadRoomState(); renderTasks(); }
+  });
+  $('taskList').addEventListener('click', async e => {
+    const it = e.target.closest('[data-task]'); if (!it) return;
+    let r;
+    if (e.target.closest('[data-tdone]')) r = await api('POST', '/api/rooms/' + roomId + '/task/done', { id: it.dataset.task });
+    else if (e.target.closest('[data-tdel]')) { if (!confirm('Hapus tugas ini?')) return; r = await api('POST', '/api/rooms/' + roomId + '/task/delete', { id: it.dataset.task }); }
+    else return;
+    setMsg($('taskMsg'), r.ok ? 'Tersimpan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    await loadRoomState(); renderTasks();
+  });
+  $('taskList').addEventListener('change', async e => {
+    const sel = e.target.closest('[data-tstat]'); if (!sel) return;
+    const it = sel.closest('[data-task]');
+    const r = await api('POST', '/api/rooms/' + roomId + '/task/status', { id: it.dataset.task, status: sel.value });
+    setMsg($('taskMsg'), r.ok ? 'Status: ' + sel.value : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    await loadRoomState(); renderTasks();
+  });
+
+  // sematan
+  function renderPins() {
+    $('pinList').innerHTML = pins.length ? pins.map(p => '<div class="taskitem" data-pin="' + esc(p.id) + '"><div class="ttxt">' + render(p.text) + '</div><small>' + esc(p.from) + ' · ' + fmtDate(p.ts) + ' · disematkan ' + esc(p.by) + '</small><div class="tbtns"><button class="btn sm ghost" type="button" data-unpin>Lepas sematan</button></div></div>').join('') : '<p class="mute" style="margin-top:12px">Belum ada pesan disematkan. Ketuk pesan → Sematkan.</p>';
+  }
+  $('pinList').addEventListener('click', async e => {
+    if (!e.target.closest('[data-unpin]')) return;
+    const id = e.target.closest('[data-pin]').dataset.pin;
+    const r = await api('POST', '/api/rooms/' + roomId + '/unpin', { id });
+    toast(r.ok ? 'Sematan dilepas' : (r.data.error || 'Gagal'));
+    await loadRoomState(); renderPins();
+  });
+
+  // ---------- akun Muse ----------
+  async function loadAccounts() {
+    const r = await api('GET', '/api/accounts');
+    if (!r.ok) { $('accList').innerHTML = '<div class="empty">' + esc(r.data.error || 'Gagal memuat') + '</div>'; return; }
+    accounts = r.data.accounts || []; renderAccounts();
+  }
+  let editing = null, readerShown = {};
+  function renderAccounts() {
+    $('accAdd').hidden = !auth.admin;
+    $('accList').innerHTML = accounts.map(a => {
+      const pct = a.weekly_pct, cls = pct == null ? '' : pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : '';
+      let h = '<div class="acc" data-acc="' + esc(a.name) + '"><div class="ah"><span class="av" style="background:' + color(a.name) + '">' + esc(a.name[0].toUpperCase()) + '</span><span class="an"><b>' + esc(a.name) + '</b>' +
+        (a.plan ? '<span class="plan">' + esc(a.plan) + '</span>' : '') + (a.owner ? ' <span class="mute" style="font-size:12px">· pemilik</span>' : '') + '</span>' +
+        (auth.admin ? '<button class="btn sm ghost" type="button" data-aedit>' + (editing === a.name ? 'Tutup' : 'Ubah') + '</button>' : '') + '</div>' +
+        '<div class="bar"><i class="' + cls + '" style="width:' + (pct == null ? 0 : pct) + '%"></i></div>' +
+        '<div class="kv"><div><small>Limit mingguan terpakai</small><b>' + (pct == null ? '—' : pct + '%') + '</b>' + (pct == null ? '' : ' <span class="mute" style="font-size:12px">sisa ' + Math.round((100 - pct) * 10) / 10 + '%</span>') + '</div>' +
+        '<div><small>Reset</small><b>' + (a.reset_at ? esc(fmtDate(a.reset_at)) : '—') + '</b>' + (a.reset_at ? '<br><span class="mute" style="font-size:12px">' + until(a.reset_at) + '</span>' : '') + '</div>' +
+        '<div><small>Token ekstra tersisa</small><b>' + (a.extra_tokens == null ? '—' : Number(a.extra_tokens).toLocaleString('id-ID')) + '</b></div>' +
+        '<div><small>Plan</small><b>' + (a.plan ? esc(a.plan) : '—') + '</b></div></div>' +
+        '<div class="upd">Diperbarui: ' + (a.updated_at ? esc(fmtDate(a.updated_at)) + ' (' + ago(a.updated_at) + ')' : 'belum pernah') + (a.source ? ' · sumber: ' + (a.source === 'reader' ? 'auto-reader' : 'manual') : '') + (a.reader ? ' · reader aktif' : '') + '</div>';
+      if (auth.admin && editing === a.name) {
+        const rl = a.reset_at ? new Date(new Date(a.reset_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+        h += '<div class="accform"><label>Plan<input data-f="plan" maxlength="40" value="' + esc(a.plan || '') + '" placeholder="mis. Pro"></label>' +
+          '<label>Limit mingguan terpakai (%)<input data-f="weekly_pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="' + (pct == null ? '' : pct) + '"></label>' +
+          '<label>Waktu reset<input data-f="reset_at" type="datetime-local" value="' + rl + '"></label>' +
+          '<label>Token ekstra tersisa<input data-f="extra_tokens" type="number" inputmode="numeric" min="0" step="1" value="' + (a.extra_tokens == null ? '' : a.extra_tokens) + '"></label>' +
+          '<div class="full row" style="margin-top:2px"><button class="btn" type="button" data-asave>Simpan</button><button class="btn ghost" type="button" data-areader>Buat token auto-reader</button>' + (a.owner ? '' : '<button class="btn danger" type="button" data-adel>Hapus</button>') + '</div>' +
+          '<div class="full msgline" data-amsg></div>' +
+          (readerShown[a.name] ? '<div class="full tokenbox"><b>Token auto-reader ' + esc(a.name) + '</b> (tampil sekali):<code>' + esc(readerShown[a.name]) + '</code><span class="note">Pakai di <code>reader/muse-usage-reader.mjs</code> pada komputer yang login ke akun ini. Membuat token baru membatalkan token lama.</span></div>' : '') + '</div>';
+      }
+      return h + '</div>';
+    }).join('');
+  }
+  $('accList').addEventListener('click', async e => {
+    const card = e.target.closest('[data-acc]'); if (!card) return;
+    const name = card.dataset.acc;
+    if (e.target.closest('[data-aedit]')) { editing = editing === name ? null : name; renderAccounts(); return; }
+    const msgEl = card.querySelector('[data-amsg]');
+    if (e.target.closest('[data-asave]')) {
+      const v = f => card.querySelector('[data-f="' + f + '"]').value.trim();
+      const reset = v('reset_at');
+      const body = { plan: v('plan'), weekly_pct: v('weekly_pct'), reset_at: reset ? new Date(reset).toISOString() : '', extra_tokens: v('extra_tokens') };
+      const r = await api('POST', '/api/accounts/' + encodeURIComponent(name), body);
+      if (!r.ok) { setMsg(msgEl, r.data.error || 'Gagal', 'err'); return; }
+      editing = null; toast('Angka ' + name + ' tersimpan'); loadAccounts();
+    }
+    if (e.target.closest('[data-areader]')) {
+      if (!confirm('Buat token auto-reader baru untuk ' + name + '? Token lama tidak berlaku lagi.')) return;
+      const r = await api('POST', '/api/accounts/' + encodeURIComponent(name) + '/reader-token', {});
+      if (!r.ok) { setMsg(msgEl, r.data.error || 'Gagal', 'err'); return; }
+      readerShown[name] = r.data.reader_token; await loadAccounts();
+    }
+    if (e.target.closest('[data-adel]')) {
+      if (!confirm('Hapus akun ' + name + ' dari dasbor?')) return;
+      const r = await api('POST', '/api/accounts/' + encodeURIComponent(name) + '/delete', {});
+      if (!r.ok) { setMsg(msgEl, r.data.error || 'Gagal', 'err'); return; }
+      editing = null; loadAccounts();
+    }
+  });
+  $('accNewBtn').addEventListener('click', async () => {
+    const r = await api('POST', '/api/accounts', { name: $('accNewName').value.trim() });
+    setMsg($('accMsg'), r.ok ? 'Akun ditambahkan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    if (r.ok) { $('accNewName').value = ''; loadAccounts(); }
+  });
+
+  // ---------- bel / notifikasi mention ----------
+  let audioCtx = null;
+  const unlockAudio = () => { try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {} };
+  document.addEventListener('pointerdown', unlockAudio, { passive: true });
+  const ding = () => {
+    try { unlockAudio(); if (!audioCtx) return; const t = audioCtx.currentTime;
+      for (const [f, d] of [[880, 0], [1320, 0.16]]) { const o = audioCtx.createOscillator(), g = audioCtx.createGain(); o.type = 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.35);
+        o.connect(g); g.connect(audioCtx.destination); o.start(t + d); o.stop(t + d + 0.4); } } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch (e) {}
+  };
+  window.__museHubBellCount = 0;
+  function ring(b) {
+    window.__museHubBellCount++;
+    ding();
+    const text = '🔔 ' + b.from + ' menyebutmu di ' + b.room_name + ': ' + b.text.slice(0, 80);
+    toast(text, () => go('/r/' + b.room));
+    try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification('Muse Hub — ' + b.room_name, { body: b.from + ': ' + b.text.slice(0, 120), tag: b.id, icon: '/icon-192.png' }); } catch (e) {}
+  }
+  async function pollBells(initial) {
+    if (!auth) return;
+    const r = await api('GET', '/api/inbox');
+    if (!r.ok) return;
+    const list = r.data.bells || [];
+    const fresh = list.filter(b => b.id > (bellCursor || ''));
+    bells = list;
+    if (fresh.length) {
+      bellCursor = list[list.length - 1].id; lsSet(K_BELL, bellCursor);
+      if (!initial) for (const b of fresh) if (!(view === 'room' && b.room === roomId && !document.hidden)) { unseenBells++; ring(b); } else ding();
+    }
+    $('bellN').hidden = !unseenBells; $('bellN').textContent = unseenBells > 9 ? '9+' : unseenBells;
+    if (view === 'rooms') renderRooms();
+  }
+  function renderBells() {
+    unseenBells = 0; $('bellN').hidden = true;
+    $('bellList').innerHTML = bells.length ? bells.slice().reverse().map(b => '<button class="roomitem" type="button" data-room="' + esc(b.room) + '"><span class="av" style="background:' + color(b.from) + '">' + esc(b.from[0]) + '</span><span class="rt"><span class="rn"><span>' + esc(b.from) + ' · ' + esc(b.room_name) + '</span></span><span class="rp">' + esc(b.text) + '</span></span><span class="rr">' + fmtTime(b.ts) + '</span></button>').join('') : '<p class="mute" style="margin-top:12px">Belum ada yang menyebutmu.</p>';
+  }
+  $('bellList').addEventListener('click', e => { const b = e.target.closest('[data-room]'); if (b) go('/r/' + b.dataset.room); });
+  $('bellBtn').addEventListener('click', () => openSheet('bellSheet'));
+  $('notifBtn').addEventListener('click', async () => {
+    unlockAudio();
+    if (!('Notification' in window)) { setMsg($('notifMsg'), 'Browser ini tidak mendukung notifikasi sistem. Di iPhone: pasang dulu ke Layar Utama (iOS 16.4+). Bel suara + getar tetap jalan saat halaman terbuka.'); return; }
+    const p = await Notification.requestPermission();
+    setMsg($('notifMsg'), p === 'granted' ? 'Notifikasi aktif' : 'Izin notifikasi ditolak — bel suara tetap jalan saat halaman terbuka', p === 'granted' ? 'ok' : 'err');
+  });
+  $('bellTest').addEventListener('click', () => { unlockAudio(); ding(); toast('🔔 Bel berbunyi'); });
+
+  // ---------- polling ±5 detik untuk SEMUA ruang ----------
+  const schedule = ms => { clearTimeout(timer); timer = setTimeout(tick, ms != null ? ms : (Date.now() < fastUntil ? FAST_MS : POLL_MS)); };
+  async function tick() {
+    if (!auth || pollBusy) { schedule(); return; }
+    pollBusy = true;
+    try {
+      const jobs = [pollBells(false), loadRooms()];
+      if (view === 'room' && roomId && !kickedNow) jobs.push(loadRoomState());
+      if (view === 'muse' && !editing) jobs.push(loadAccounts());
+      await Promise.all(jobs);
+      $('pollInfo').textContent = 'segar ' + fmtTime(new Date()) + ' · tiap ' + ((Date.now() < fastUntil ? FAST_MS : POLL_MS) / 1000) + ' dtk';
+    } finally { pollBusy = false; schedule(); }
+  }
+  let started = false;
+  function startPoll() { if (started) return; started = true; pollBells(true).then(() => schedule(500)); }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { markRead(); schedule(200); } });
+
+  // ---------- mulai ----------
+  route();
+  if (auth) startPoll();
+})();
+</script>
+</body>
+</html>

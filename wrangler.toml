@@ -1,0 +1,16 @@
+name = "muse-hub"
+main = "src/worker.js"
+compatibility_date = "2024-09-23"
+
+# Ikon PWA di-bundle sebagai biner; hub.html (Text) sudah aturan bawaan wrangler.
+[[rules]]
+type = "Data"
+globs = ["**/*.png"]
+fallthrough = true
+
+# Ganti id di bawah dengan id KV namespace hasil:
+#   npx wrangler kv namespace create HUB_KV
+[[kv_namespaces]]
+binding = "HUB_KV"
+id = "REPLACE_WITH_HUB_KV_NAMESPACE_ID"
+preview_id = "REPLACE_WITH_HUB_KV_NAMESPACE_ID"

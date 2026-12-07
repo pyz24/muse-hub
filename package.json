@@ -1,0 +1,13 @@
+{
+  "name": "muse-hub",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "wrangler dev --local --port 8787",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.1",
+    "wrangler": "^3.114.0"
+  }
+}
