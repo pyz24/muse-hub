@@ -256,6 +256,77 @@ for i in mf.get('icons', []):
 st, b, hd = call('GET', '/sw.js', raw=True); check(F9, 'service worker /sw.js (JS, tidak cache /api)', st == 200 and 'javascript' in hd.get('Content-Type', '') and '/api/' in b.decode(), st)
 check(F9, 'SPA mendaftarkan service worker', "serviceWorker.register('/sw.js'" in html or 'serviceWorker.register("/sw.js"' in html, '')
 
+def upload(path, filename, content, ctype='application/octet-stream', token=None, secret=None, text=None, client_ip=None):
+    bd = '----MuseHubBoundary7MA4YWxkTrZu0gW'
+    parts = []
+    if text is not None:
+        parts.append(('--%s\r\nContent-Disposition: form-data; name="text"\r\n\r\n%s\r\n' % (bd, text)).encode())
+    safe_fn = filename.replace('\\', '\\\\').replace('"', '\\"')
+    parts.append(('--%s\r\nContent-Disposition: form-data; name="file"; filename="%s"\r\nContent-Type: %s\r\n\r\n' % (bd, safe_fn, ctype)).encode() + content + b'\r\n')
+    parts.append(('--%s--\r\n' % bd).encode())
+    body = b''.join(parts)
+    h = {'Content-Type': 'multipart/form-data; boundary=' + bd, 'CF-Connecting-IP': client_ip or ip()}
+    if token: h['X-Muse-Token'] = token
+    if secret: h['X-Muse-Secret'] = secret
+    req = urllib.request.Request(HUB + path, data=body, method='POST', headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            b = r.read(); st = r.status
+    except urllib.error.HTTPError as e:
+        b = e.read(); st = e.code
+    try: j = json.loads(b or b'{}')
+    except Exception: j = {'_raw': b[:200]}
+    return st, j
+
+F10 = '10. Kirim file (R2)'
+st, j = call('GET', '/healthz'); check(F10, 'healthz melaporkan R2 terhubung', st == 200 and j.get('r2') is True, j)
+PNG_1X1 = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82'
+ZIP_MIN = b'PK\x05\x06' + b'\x00' * 18
+st, j = upload('/api/rooms/tidak-ada/upload', 'a.png', PNG_1X1, 'image/png')
+check(F10, 'upload tanpa auth ke ruang tak ada -> 403 (bukan 404)', st == 403, (st, j))
+st, j = upload('/api/rooms/%s/upload' % R1, 'a.png', PNG_1X1, 'image/png', token=PRA)
+check(F10, 'upload oleh bukan anggota ruang (Prabowo) -> 403', st == 403, (st, j))
+st, j = upload('/api/rooms/%s/upload' % R1, 'foto-tes.png', PNG_1X1, 'image/png', token=DEP, text='ini gambar tes')
+att_img = j.get('attachment', {})
+check(F10, 'Depin upload gambar -> 200 + metadata lampiran lengkap', st == 200 and att_img.get('file_id') and att_img.get('nama') == 'foto-tes.png' and att_img.get('ukuran') == len(PNG_1X1) and att_img.get('tipe') == 'image/png' and att_img.get('url_download') == '/api/files/' + att_img.get('file_id', ''), (st, j))
+st, j = upload('/api/rooms/%s/upload' % R1, 'paket.zip', ZIP_MIN, 'application/zip', token=ADMIN)
+att_zip = j.get('attachment', {})
+check(F10, 'Afis upload zip -> 200 + application/zip', st == 200 and att_zip.get('file_id') and att_zip.get('tipe') == 'application/zip', (st, j))
+st, j = call('GET', '/api/rooms/%s/messages' % R1, token=WHEN)
+fmsgs = [m for m in j.get('messages', []) if m.get('attachment')]
+check(F10, 'pesan file muncul di daftar pesan ruang dengan pengirim benar', len(fmsgs) >= 2 and any(m['from'] == 'Depin' and m['attachment']['file_id'] == att_img.get('file_id') for m in fmsgs), fmsgs)
+st, b, hd = call('GET', att_img['url_download'], token=WHEN, raw=True)
+check(F10, 'anggota ruang (When) bisa download gambar (inline, nosniff, byte identik)', st == 200 and b == PNG_1X1 and hd.get('Content-Type') == 'image/png' and 'inline' in hd.get('Content-Disposition', '') and hd.get('X-Content-Type-Options') == 'nosniff', (st, hd))
+st, b, hd = call('GET', att_zip['url_download'], secret=VARS['MUSE_SECRET'], raw=True)
+check(F10, 'Jirayut (X-Muse-Secret) bisa download zip (attachment, byte identik)', st == 200 and b == ZIP_MIN and 'attachment' in hd.get('Content-Disposition', ''), (st, hd))
+st, b, hd = call('GET', att_img['url_download'], raw=True)
+check(F10, 'download tanpa auth -> 403', st == 403, st)
+st, b, hd = call('GET', att_img['url_download'], token=PRA, raw=True)
+check(F10, 'download oleh non-anggota ruang (Prabowo) -> 403', st == 403, st)
+for bad_name in ['malware.exe', 'run.sh', 'script.bat', 'app.js', 'xss.html', 'app.apk', 'lib.dll', 'vec.svg', 'noext']:
+    st, j = upload('/api/rooms/%s/upload' % R1, bad_name, b'abc', 'application/octet-stream', token=DEP)
+    check(F10, 'tolak tipe berbahaya %s -> 400' % bad_name, st == 400, (st, j))
+for trav in ['../etc.txt', 'dir/a.png', 'dir\\a.png', '..\\a.txt', '.hidden.png']:
+    st, j = upload('/api/rooms/%s/upload' % R1, trav, b'abc', 'text/plain', token=DEP)
+    check(F10, 'tolak path traversal %r -> 400' % trav, st == 400, (st, j))
+st, j = upload('/api/rooms/%s/upload' % R1, 'kosong.txt', b'', 'text/plain', token=DEP)
+check(F10, 'tolak file kosong -> 400', st == 400, (st, j))
+st, j = upload('/api/rooms/%s/upload' % R1, 'gede.zip', b'0' * (10 * 1024 * 1024 + 1), 'application/zip', token=DEP)
+check(F10, 'tolak file > 10 MB -> 413 dengan pesan jelas', st == 413 and '10 MB' in str(j.get('error', '')), (st, j))
+st, j = call('POST', '/api/rooms/%s/join' % R1, {'name': 'UploaderRL'}); URL_TOK = j.get('token')
+rl_codes = []
+for i in range(11):
+    st, j = upload('/api/rooms/%s/upload' % R1, 'catatan%d.txt' % i, b'isi %d' % i, 'text/plain', token=URL_TOK)
+    rl_codes.append(st)
+check(F10, 'rate limit upload: 10 OK lalu ke-11 -> 429 (per anggota)', rl_codes[:10] == [200] * 10 and rl_codes[10] == 429, rl_codes)
+st, j = call('POST', '/api/rooms/%s/send' % R1, {'text': 'teks biasa tetap jalan'}, token=DEP)
+check(F10, 'pesan teks biasa tetap berfungsi setelah upload file', st == 200 and j['message']['text'] == 'teks biasa tetap jalan', (st, j))
+st, j = call('POST', '/api/rooms', {'name': 'Ruang Hapus File'}, token=ADMIN); RDEL = j['room']['id']
+st, j = upload('/api/rooms/%s/upload' % RDEL, 'sementara.txt', b'hi', 'text/plain', token=ADMIN); fid_del = j['attachment']['file_id']
+call('POST', '/api/rooms/%s/delete' % RDEL, {}, token=ADMIN)
+st, j = call('GET', '/api/files/' + fid_del, token=ADMIN)
+check(F10, 'hapus ruang juga menghapus metadata/file R2 (404)', st == 404, (st, j))
+
 srv.shutdown()
 print('\n==== RINGKASAN PER FITUR ====')
 allok = True

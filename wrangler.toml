@@ -14,3 +14,10 @@ fallthrough = true
 binding = "HUB_KV"
 id = "REPLACE_WITH_HUB_KV_NAMESPACE_ID"
 preview_id = "REPLACE_WITH_HUB_KV_NAMESPACE_ID"
+
+# Bucket R2 baru khusus lampiran file Muse Hub (JANGAN pakai bucket milik aplikasi lain):
+#   npx wrangler r2 bucket create muse-hub-files
+[[r2_buckets]]
+binding = "HUB_FILES"
+bucket_name = "muse-hub-files"
+preview_bucket_name = "muse-hub-files"
