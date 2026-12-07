@@ -757,10 +757,11 @@ export class HubStore {
     const batch = {};
     for (const [k, v] of vals) if (v != null) batch[k] = v;
     batch.__migration = l.list_complete ? { done: new Date().toISOString() } : { cursor: l.cursor };
+    // Alarm rekonsiliasi dipasang SEBELUM tanda selesai, tanpa await di antaranya: penulisan DO tanpa
+    // await di tengah digabung atomik, dan kalaupun terputus, yang tersisa hanya alarm (aman) tanpa tanda selesai.
+    if (l.list_complete) st.setAlarm(Date.now() + (Number(this.env.RECONCILE_MS) || RECONCILE_MS));
     await st.put(batch);
-    if (!l.list_complete) return false;
-    await st.setAlarm(Date.now() + (Number(this.env.RECONCILE_MS) || RECONCILE_MS));
-    return true;
+    return l.list_complete;
   }
   alarm() { return this.serial(() => this.reconcile()); }
   async reconcile() {
