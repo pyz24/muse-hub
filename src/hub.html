@@ -329,8 +329,15 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     <div class="card">
       <h2 id="meName"></h2>
       <p id="meRole"></p>
-      <div class="row"><button class="btn ghost" id="notifBtn" type="button">Aktifkan notifikasi</button><button class="btn ghost" id="bellTest" type="button">Tes bel 🔔</button></div>
+      <div class="row"><button class="btn ghost" id="bellTest" type="button">Tes bel 🔔</button></div>
+    </div>
+    <div class="card" id="pushCard">
+      <h3>Notifikasi push</h3>
+      <p>Status: <b id="pushState">memeriksa…</b></p>
+      <p class="mute">Dapat notifikasi di layar kunci setiap ada pesan baru di ruangmu (kecuali pesanmu sendiri), walau Muse Hub sedang ditutup.</p>
+      <div class="row"><button class="btn" id="notifBtn" type="button">Aktifkan notifikasi</button><button class="btn ghost" id="pushOff" type="button" hidden>Matikan</button><button class="btn ghost" id="pushTest" type="button" hidden>Kirim notifikasi uji</button></div>
       <div class="msgline" id="notifMsg"></div>
+      <p class="mute" id="pushIosHint" hidden><b>Di iPhone:</b> notifikasi push hanya jalan di iOS 16.4 ke atas, dan Muse Hub harus dibuka dari ikon di Layar Utama (bukan dari tab Safari). Caranya: Safari → tombol Bagikan → <b>Tambah ke Layar Utama</b> → buka Muse Hub dari ikon itu → masuk → tab Saya → <b>Aktifkan notifikasi</b> → pilih <b>Izinkan</b>.</p>
     </div>
     <div class="card">
       <h3>Pasang di iPhone</h3>
@@ -478,7 +485,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     view = tab; setTab(tab);
     if (tab === 'muse') { show('vMuse'); setHead('Akun Muse', 'Sisa token per akun', 'M', false); loadAccounts(); }
     else if (tab === 'me') { show('vMe'); setHead('Saya', auth.name, auth.name, false); $('meName').textContent = auth.name;
-      $('meRole').textContent = auth.admin ? 'Admin (pemilik) — bisa membuat ruang, kick/unkick, beri tugas, ubah angka akun.' : 'Anggota'; }
+      $('meRole').textContent = auth.admin ? 'Admin (pemilik) — bisa membuat ruang, kick/unkick, beri tugas, ubah angka akun.' : 'Anggota'; refreshPush(true); }
     else { view = 'rooms'; show('vRooms'); setHead('Muse Hub', auth.name + (auth.admin ? ' · admin' : ''), 'M', false); $('newRoomCard').hidden = !auth.admin; renderRooms(); loadRooms(); }
   }
   for (const b of document.querySelectorAll('.tabbar button')) b.addEventListener('click', () => go(b.dataset.tab === 'rooms' ? '/' : '/?tab=' + b.dataset.tab));
@@ -497,7 +504,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   };
   $('adminLoginBtn').addEventListener('click', async () => { if (await login($('adminTok').value, $('adminMsg'))) { if (!auth.admin) { setMsg($('adminMsg'), 'Token ini bukan token admin (milik ' + auth.name + ')', 'err'); } $('adminTok').value = ''; startPoll(); go('/'); } });
   $('memberLoginBtn').addEventListener('click', async () => { if (await login($('memberTok').value, $('memberMsg'))) { $('memberTok').value = ''; startPoll(); go('/'); } });
-  $('logoutBtn').addEventListener('click', () => { auth = null; lsSet(K_AUTH, null); go('/'); });
+  $('logoutBtn').addEventListener('click', async () => { await pushOff(true); auth = null; lsSet(K_AUTH, null); go('/'); });
 
   // ---------- daftar ruang ----------
   async function loadRooms() {
@@ -959,11 +966,73 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   }
   $('bellList').addEventListener('click', e => { const b = e.target.closest('[data-room]'); if (b) go('/r/' + b.dataset.room); });
   $('bellBtn').addEventListener('click', () => openSheet('bellSheet'));
+  // ---------- Web Push (notifikasi asli, juga saat Muse Hub ditutup) ----------
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const urlB64ToU8 = s => { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+  let pushKey = null;
+  const getPushKey = async () => { if (pushKey !== null) return pushKey; const r = await api('GET', '/api/push/key'); pushKey = r.ok && r.data.enabled ? r.data.publicKey : ''; return pushKey; };
+  const swReg = () => navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(() => navigator.serviceWorker.ready);
+  const setPushUI = (state, on) => {
+    $('pushState').textContent = state; $('pushState').style.color = on ? 'var(--accent, #25d366)' : '';
+    $('notifBtn').hidden = !!on; $('pushOff').hidden = !on; $('pushTest').hidden = !on;
+  };
+  async function refreshPush(sync) {
+    $('pushIosHint').hidden = !(isIOS && !standalone);
+    if (!pushSupported()) { setPushUI(isIOS && !standalone ? 'nonaktif — pasang dulu ke Layar Utama' : 'tidak didukung browser ini', false); return; }
+    if (!auth) { setPushUI('nonaktif — masuk dulu', false); return; }
+    if (!(await getPushKey())) { setPushUI('belum tersedia (server belum disetel)', false); return; }
+    if (Notification.permission === 'denied') { setPushUI('diblokir — izinkan notifikasi Muse Hub di Pengaturan', false); return; }
+    let sub = null;
+    try { sub = await (await swReg()).pushManager.getSubscription(); } catch (e) {}
+    if (!sub || Notification.permission !== 'granted') { setPushUI('nonaktif', false); return; }
+    if (sync) { const r = await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() }); if (!r.ok) { setPushUI('nonaktif — ' + (r.data.error || 'gagal mendaftar'), false); return; } }
+    else { const r = await api('GET', '/api/push/status?endpoint=' + encodeURIComponent(sub.endpoint)); if (r.ok && !r.data.subscribed) { setPushUI('nonaktif', false); return; } }
+    setPushUI('aktif di perangkat ini', true);
+  }
   $('notifBtn').addEventListener('click', async () => {
     unlockAudio();
-    if (!('Notification' in window)) { setMsg($('notifMsg'), 'Browser ini tidak mendukung notifikasi sistem. Di iPhone: pasang dulu ke Layar Utama (iOS 16.4+). Bel suara + getar tetap jalan saat halaman terbuka.'); return; }
+    if (!pushSupported()) { setMsg($('notifMsg'), isIOS ? 'Di iPhone, notifikasi hanya bisa dari Muse Hub yang dibuka lewat ikon di Layar Utama (iOS 16.4+). Lihat petunjuk di bawah.' : 'Browser ini tidak mendukung notifikasi push. Bel suara + getar tetap jalan saat halaman terbuka.', 'err'); $('pushIosHint').hidden = !isIOS; return; }
+    const key = await getPushKey();
+    if (!key) { setMsg($('notifMsg'), 'Server belum menyetel kunci push (VAPID) — hubungi admin.', 'err'); return; }
+    setMsg($('notifMsg'), 'Meminta izin…');
     const p = await Notification.requestPermission();
-    setMsg($('notifMsg'), p === 'granted' ? 'Notifikasi aktif' : 'Izin notifikasi ditolak — bel suara tetap jalan saat halaman terbuka', p === 'granted' ? 'ok' : 'err');
+    if (p !== 'granted') { setMsg($('notifMsg'), 'Izin notifikasi ditolak — bel suara tetap jalan saat halaman terbuka', 'err'); refreshPush(); return; }
+    try {
+      const reg = await swReg();
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && sub.options && sub.options.applicationServerKey) {
+        const cur = new Uint8Array(sub.options.applicationServerKey), want = urlB64ToU8(key);
+        if (cur.length !== want.length || cur.some((x, i) => x !== want[i])) { await sub.unsubscribe(); sub = null; }
+      }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToU8(key) });
+      const r = await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
+      if (!r.ok) { setMsg($('notifMsg'), r.data.error || 'Gagal mendaftarkan notifikasi', 'err'); refreshPush(); return; }
+      setMsg($('notifMsg'), 'Notifikasi push aktif ✅', 'ok');
+    } catch (e) { setMsg($('notifMsg'), 'Gagal berlangganan push: ' + (e && e.message || e), 'err'); }
+    refreshPush();
+  });
+  async function pushOff(silent) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { if (auth) await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    } catch (e) {}
+    if (!silent) { setMsg($('notifMsg'), 'Notifikasi push dimatikan di perangkat ini'); refreshPush(); }
+  }
+  $('pushOff').addEventListener('click', () => pushOff(false));
+  $('pushTest').addEventListener('click', async () => {
+    setMsg($('notifMsg'), 'Mengirim…');
+    const r = await api('POST', '/api/push/test', {});
+    setMsg($('notifMsg'), r.ok ? 'Terkirim ke ' + r.data.sent + ' perangkat — cek notifikasinya' : (r.data.error || 'Gagal mengirim (langganan mungkin kedaluwarsa — aktifkan lagi)'), r.ok ? 'ok' : 'err');
+    if (!r.ok) refreshPush();
+  });
+  window.__museHubPushCount = 0;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+    const d = e.data || {};
+    if (d.type === 'musehub-push') { window.__museHubPushCount++; window.__museHubLastPush = d.payload; schedule(200); }
+    if (d.type === 'musehub-resubscribe' && auth) refreshPush(true);
   });
   $('bellTest').addEventListener('click', () => { unlockAudio(); ding(); toast('🔔 Bel berbunyi'); });
 
@@ -987,6 +1056,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   // ---------- mulai ----------
   route();
   if (auth) startPoll();
+  refreshPush(!!auth);
 })();
 </script>
 </body>
