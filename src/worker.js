@@ -304,8 +304,15 @@ export default {
     // Rate limit upload file: maks 10 file/jam per anggota (1 key KV per upload, TTL 1 jam, bebas konflik tulis).
     const uploadQuotaPrefix = who => 'rl:up:' + String(who).toLowerCase() + ':';
     const uploadQuotaExceeded = async who => {
-      const listed = await KV.list({ prefix: uploadQuotaPrefix(who), limit: MAX_UPLOADS });
-      return listed.keys.length >= MAX_UPLOADS;
+      const prefix = uploadQuotaPrefix(who);
+      let count = 0, cursor;
+      for (;;) {
+        const listed = await KV.list({ prefix, limit: MAX_UPLOADS - count, cursor });
+        count += listed.keys.length;
+        if (count >= MAX_UPLOADS) return true;
+        if (listed.list_complete) return false;
+        cursor = listed.cursor;
+      }
     };
 
     // ---- identitas ----
