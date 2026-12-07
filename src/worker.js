@@ -40,6 +40,7 @@ const MAX_ROOMS = 100, MAX_INBOX = 100, MAX_TOPIC = 200;
 const MAX_SENDS = 20, SEND_WINDOW = 60 * 1000;
 const MAX_JOINS = 5, JOIN_WINDOW = 60 * 60 * 1000;
 const ONLINE_MS = 10 * 60 * 1000;
+const MAX_BODY = 32 * 1024, MIGRATE_BATCH = 100, RECONCILE_MS = 90 * 1000;
 const sends = new Map();
 
 const PROTECTED = { Jirayut: 'MUSE_SECRET', When: 'WHEN_SECRET', Prabowo: 'PRABOWO_SECRET' };
@@ -182,7 +183,16 @@ const worker = {
 
     if (!path.startsWith('/api/')) return json({ error: 'tidak ditemukan' }, 404);
     // Semua /api/* diproses berurutan di satu Durable Object (konsisten kuat, tanpa tabrakan tulis).
-    if (env.HUB_DO && !env.__STORE) return env.HUB_DO.get(env.HUB_DO.idFromName('hub')).fetch(request);
+    // Body dibaca (dengan batas ukuran) di Worker, bukan di DO bersama, supaya body besar tak membebani semua ruang.
+    if (env.HUB_DO && !env.__STORE) {
+      let fwd = request;
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        const buf = await readLimited(request, MAX_BODY);
+        if (!buf) return json({ error: 'body terlalu besar' }, 413);
+        fwd = new Request(request.url, { method: request.method, headers: request.headers, body: buf });
+      }
+      return env.HUB_DO.get(env.HUB_DO.idFromName('hub')).fetch(fwd);
+    }
     const KV = env.__STORE || env.HUB_KV;
     if (!KV) return json({ error: 'Worker belum lengkap: binding Durable Object HUB_DO belum dipasang' }, 500);
     const getJ = async (k, d) => { const v = await KV.get(k, 'json').catch(() => null); return v == null ? d : v; };
@@ -691,10 +701,33 @@ function applyUsage(a, b) {
   return null;
 }
 
+async function readLimited(request, max) {
+  if (Number(request.headers.get('Content-Length') || 0) > max) return null;
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.byteLength; }
+  return out;
+}
+
 // Durable Object penyimpan hub. KV Cloudflare bersifat eventually consistent (baca bisa basi ~60 dtk)
 // dan read-modify-write tanpa kunci, sehingga dua pesan yang dikirim berdekatan bisa saling menimpa.
 // Di sini setiap permintaan /api/* dijalankan satu per satu di atas storage DO yang konsisten kuat.
-// Data lama di KV HUB_KV (jika binding masih ada) disalin sekali saat DO pertama kali dipakai.
+// Migrasi dari KV HUB_KV (jika binding masih ada): disalin per batch (MIGRATE_BATCH kunci per permintaan,
+// kursor disimpan atomik bersama batch-nya; selama belum selesai API menjawab 503 + Retry-After).
+// Karena bacaan KV bisa basi, RECONCILE_MS setelah migrasi selesai sebuah alarm menggabungkan lagi
+// pesan chat:<id> di KV yang belum ada di DO (berdasarkan id pesan) — termasuk pesan dari isolate
+// versi lama yang masih menulis ke KV selama rollout.
 export class HubStore {
   constructor(state, env) {
     this.state = state;
@@ -706,32 +739,60 @@ export class HubStore {
       put: (k, v) => st.put(k, v),
       delete: k => st.delete(k),
     };
-    state.blockConcurrencyWhile(() => this.migrate());
   }
-  async migrate() {
+  serial(fn) {
+    const run = this.queue.then(fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+  // Satu langkah migrasi; true jika migrasi sudah selesai.
+  async migrateStep() {
     const st = this.state.storage;
-    if (await st.get('__migrated')) return;
+    const m = (await st.get('__migration')) || {};
+    if (m.done) return true;
     const src = this.env.HUB_KV;
-    if (src) {
-      let cursor;
-      do {
-        const l = await src.list({ cursor });
-        for (const k of l.keys) {
-          if (k.name.startsWith('rl:')) continue;
-          const v = await src.get(k.name);
-          if (v != null) await st.put(k.name, v);
-        }
-        cursor = l.list_complete ? null : l.cursor;
-      } while (cursor);
-    }
-    await st.put('__migrated', new Date().toISOString());
+    if (!src) { await st.put('__migration', { done: new Date().toISOString() }); return true; }
+    const l = await src.list({ cursor: m.cursor || undefined, limit: MIGRATE_BATCH });
+    const vals = await Promise.all(l.keys.filter(k => !k.name.startsWith('rl:')).map(async k => [k.name, await src.get(k.name)]));
+    const batch = {};
+    for (const [k, v] of vals) if (v != null) batch[k] = v;
+    batch.__migration = l.list_complete ? { done: new Date().toISOString() } : { cursor: l.cursor };
+    await st.put(batch);
+    if (!l.list_complete) return false;
+    await st.setAlarm(Date.now() + (Number(this.env.RECONCILE_MS) || RECONCILE_MS));
+    return true;
+  }
+  alarm() { return this.serial(() => this.reconcile()); }
+  async reconcile() {
+    const src = this.env.HUB_KV;
+    if (!src) return;
+    const st = this.state.storage;
+    let cursor;
+    do {
+      const l = await src.list({ prefix: 'chat:', cursor, limit: MIGRATE_BATCH });
+      for (const k of l.keys) {
+        const cur = await st.get(k.name);
+        if (cur === undefined) continue;
+        const mine = JSON.parse(cur);
+        const have = new Set(mine.map(x => x.id));
+        const old = JSON.parse((await src.get(k.name)) || '[]');
+        const miss = old.filter(x => x && x.id && !have.has(x.id));
+        if (!miss.length) continue;
+        const merged = mine.concat(miss).sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).slice(-MAX_KEEP);
+        await st.put(k.name, JSON.stringify(merged));
+      }
+      cursor = l.list_complete ? null : l.cursor;
+    } while (cursor);
   }
   async fetch(request) {
     const ctx = { waitUntil: p => { Promise.resolve(p).catch(() => {}); } };
     const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
     const req = new Request(request.url, { method: request.method, headers: request.headers, body: hasBody ? await request.arrayBuffer() : undefined });
-    const run = this.queue.then(() => worker.fetch(req, { ...this.env, __STORE: this.store }, ctx));
-    this.queue = run.catch(() => {});
-    return run;
+    return this.serial(async () => {
+      if (!(await this.migrateStep()))
+        return Response.json({ error: 'migrasi data sedang berjalan, coba lagi sebentar', migrating: true },
+          { status: 503, headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' } });
+      return worker.fetch(req, { ...this.env, __STORE: this.store }, ctx);
+    });
   }
 }
