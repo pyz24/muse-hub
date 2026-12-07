@@ -25,7 +25,9 @@ const call = async (method, path, body, token, secret) => {
 };
 
 const dir = mkdtempSync(join(tmpdir(), 'pushprof-'));
-const ctx = await chromium.launchPersistentContext(dir, { executablePath: process.env.CHROME, headless: false, viewport: { width: 390, height: 844 }, args: ['--no-first-run'] });
+const ctx = await chromium.launchPersistentContext(dir, { executablePath: process.env.CHROME, headless: false, viewport: { width: 390, height: 844 }, args: ['--no-first-run'],
+  // IP sendiri untuk halaman: batas 20 POST/menit per IP tidak tercampur dengan suite uji sebelumnya.
+  extraHTTPHeaders: { 'CF-Connecting-IP': rip() } });
 try {
   console.log('[Web Push — browser asli + FCM]');
   await ctx.grantPermissions(['notifications'], { origin: BASE });
