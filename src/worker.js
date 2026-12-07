@@ -19,7 +19,6 @@
 //   rl:join:<ip>       [timestamp] (TTL 1 jam) — rate limit gabung per IP
 //   rl:upload:<nama>   [timestamp] (TTL 1 jam) — rate limit upload per anggota
 //   file:<file_id>     {file_id, room_id, uploader, nama, ukuran, tipe, r2_key, uploaded_at}
-//   files:<room_id>    [file_id, ...] — indeks file per ruang (untuk cleanup saat hapus ruang)
 //   push:<Nama>        [{endpoint, keys:{p256dh, auth}, created_at}] (maks 10) langganan Web Push
 //   pushown:<sha256(endpoint)>  Nama pemilik langganan (satu perangkat = satu anggota)
 //
@@ -50,7 +49,7 @@ const MAX_ROOMS = 100, MAX_INBOX = 100, MAX_TOPIC = 200;
 const MAX_SENDS = 20, SEND_WINDOW = 60 * 1000;
 const MAX_JOINS = 5, JOIN_WINDOW = 60 * 60 * 1000;
 const MAX_UPLOADS = 10, UPLOAD_WINDOW = 60 * 60 * 1000;
-const MAX_FILE_BYTES = 10 * 1024 * 1024, MAX_FILENAME = 120;
+const MAX_FILE_BYTES = 10 * 1024 * 1024, MAX_UPLOAD_BODY = MAX_FILE_BYTES + 512 * 1024, MAX_FILENAME = 120;
 const ONLINE_MS = 10 * 60 * 1000;
 const MAX_PUSH_SUBS = 10, MAX_PUSH_PER_MSG = 40, PUSH_SNIPPET = 140;
 const sends = new Map();
@@ -98,6 +97,28 @@ const contentDisposition = (mime, name) => {
   const mode = String(mime || '').startsWith('image/') ? 'inline' : 'attachment';
   const ascii = String(name || 'file').replace(/[^\x20-\x7e]/g, '_').replace(/["\\;]/g, '_');
   return mode + '; filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(name);
+};
+const parseBoundedFormData = async (request, limit) => {
+  if (!request.body) return { error: 'form upload tidak valid', status: 400 };
+  let total = 0, tooLarge = false;
+  const ts = new TransformStream({
+    transform(chunk, ctrl) {
+      total += chunk.byteLength;
+      if (total > limit) { tooLarge = true; ctrl.error(new Error('too_large')); return; }
+      ctrl.enqueue(chunk);
+    },
+  });
+  const piped = request.body.pipeTo(ts.writable).catch(() => {});
+  try {
+    const fd = await new Response(ts.readable, { headers: { 'Content-Type': request.headers.get('Content-Type') || '' } }).formData();
+    await piped;
+    if (tooLarge) return { error: 'ukuran file maksimal 10 MB', status: 413 };
+    return { fd };
+  } catch (e) {
+    await piped;
+    if (tooLarge) return { error: 'ukuran file maksimal 10 MB', status: 413 };
+    return { error: 'form upload tidak valid', status: 400 };
+  }
 };
 const newId = () => Date.now().toString(36).padStart(9, '0') + '-' + Math.random().toString(36).slice(2, 10);
 const newToken = () => {
@@ -281,14 +302,14 @@ export default {
       return false;
     };
     // Rate limit upload file: maks 10 file/jam per anggota (di KV, lintas isolate).
-    const hitUpload = async who => {
-      const k = 'rl:upload:' + String(who).toLowerCase();
+    const uploadQuotaKey = who => 'rl:upload:' + String(who).toLowerCase();
+    const uploadQuotaCheck = async who => {
       const t = Date.now();
-      const q = (await getJ(k, [])).filter(x => t - x < UPLOAD_WINDOW);
-      if (q.length >= MAX_UPLOADS) return true;
-      q.push(t);
-      await putJ(k, q, { expirationTtl: 3600 });
-      return false;
+      const q = (await getJ(uploadQuotaKey(who), [])).filter(x => t - x < UPLOAD_WINDOW);
+      return { q, exceeded: q.length >= MAX_UPLOADS };
+    };
+    const recordUpload = async (who, q) => {
+      await putJ(uploadQuotaKey(who), [...q, Date.now()], { expirationTtl: 3600 });
     };
 
     // ---- identitas ----
@@ -605,12 +626,23 @@ export default {
         if (action === 'delete') {
           const ids = await getJ('rooms', []);
           await putJ('rooms', ids.filter(x => x !== room.id));
-          const fids = await getJ('files:' + room.id, []);
-          await Promise.all([
-            ...['room:', 'meta:', 'chat:', 'pins:', 'tasks:', 'files:'].map(p => KV.delete(p + room.id)),
-            ...fids.map(fid => KV.delete('file:' + fid)),
-            ...(env.HUB_FILES ? fids.map(fid => env.HUB_FILES.delete('rooms/' + room.id + '/' + fid).catch(() => {})) : []),
-          ]);
+          await Promise.all(['room:', 'meta:', 'chat:', 'pins:', 'tasks:'].map(p => KV.delete(p + room.id)));
+          if (env.HUB_FILES) {
+            const prefix = 'rooms/' + room.id + '/';
+            let cursor;
+            let kvBudget = 200;
+            do {
+              const listed = await env.HUB_FILES.list({ prefix, limit: 500, cursor });
+              const keys = listed.objects.map(o => o.key);
+              if (keys.length) {
+                await env.HUB_FILES.delete(keys);
+                const toDelKv = keys.slice(0, kvBudget).map(k => k.slice(prefix.length)).filter(Boolean);
+                kvBudget -= toDelKv.length;
+                if (toDelKv.length) await Promise.all(toDelKv.map(fid => KV.delete('file:' + fid).catch(() => {})));
+              }
+              cursor = listed.truncated ? listed.cursor : undefined;
+            } while (cursor);
+          }
           return json({ ok: true, id: room.id });
         }
         if (action === 'task') {
@@ -668,9 +700,12 @@ export default {
           const ct = (request.headers.get('Content-Type') || '').toLowerCase();
           if (!ct.includes('multipart/form-data')) return json({ error: 'upload wajib multipart/form-data' }, 400);
           const cl = Number(request.headers.get('Content-Length') || 0);
-          if (Number.isFinite(cl) && cl > MAX_FILE_BYTES + 512 * 1024) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
-          let fd;
-          try { fd = await request.formData(); } catch (e) { return json({ error: 'form upload tidak valid' }, 400); }
+          if (Number.isFinite(cl) && cl > MAX_UPLOAD_BODY) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
+          const quota = await uploadQuotaCheck(who);
+          if (quota.exceeded) return json({ error: 'batas upload tercapai (maks ' + MAX_UPLOADS + ' file/jam per anggota)' }, 429);
+          const parsed = await parseBoundedFormData(request, MAX_UPLOAD_BODY);
+          if (parsed.error) return json({ error: parsed.error }, parsed.status);
+          const fd = parsed.fd;
           const file = fd.get('file');
           if (!file || typeof file !== 'object' || typeof file.arrayBuffer !== 'function') return json({ error: 'file wajib dikirim pada field "file"' }, 400);
           const check = validateFileName(file.name);
@@ -681,7 +716,6 @@ export default {
           if (file.size > MAX_FILE_BYTES) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
           const caption = String(fd.get('text') || fd.get('caption') || '').trim();
           if (caption.length > MAX_LEN) return json({ error: 'keterangan maksimal ' + MAX_LEN + ' karakter' }, 400);
-          if (await hitUpload(who)) return json({ error: 'batas upload tercapai (maks ' + MAX_UPLOADS + ' file/jam per anggota)' }, 429);
           const buf = await file.arrayBuffer();
           if (!buf.byteLength) return json({ error: 'file kosong' }, 400);
           if (buf.byteLength > MAX_FILE_BYTES) return json({ error: 'ukuran file maksimal 10 MB' }, 413);
@@ -691,24 +725,34 @@ export default {
             httpMetadata: { contentType: check.mime },
             customMetadata: { room_id: room.id, uploader: who, nama: check.name },
           });
+          // Cek ulang keberadaan ruang & keanggotaan sebelum memublikasikan pesan (hindari race dengan /delete atau /kick).
+          const liveRoom = await loadRoom(room.id);
+          if (!liveRoom || isKicked(liveRoom, who) || !inRoom(liveRoom, who)) {
+            await env.HUB_FILES.delete(r2Key).catch(() => {});
+            if (!liveRoom) return json({ error: 'ruang sudah dihapus' }, 404);
+            return json({ error: isKicked(liveRoom, who) ? 'Kamu dikeluarkan dari ruang ini' : 'kamu bukan anggota ruang ini', kicked: isKicked(liveRoom, who) || undefined }, 403);
+          }
           const uploadedAt = new Date().toISOString();
-          await putJ('file:' + fileId, {
-            file_id: fileId, room_id: room.id, uploader: who, nama: check.name,
-            ukuran: buf.byteLength, tipe: check.mime, r2_key: r2Key, uploaded_at: uploadedAt,
-          });
-          const rFiles = await getJ('files:' + room.id, []);
-          rFiles.push(fileId);
-          await putJ('files:' + room.id, rFiles);
           const attachment = {
             file_id: fileId, nama: check.name, ukuran: buf.byteLength,
             tipe: check.mime, url_download: '/api/files/' + fileId,
           };
           const msgText = caption || ('📎 ' + check.name);
-          const memberNames = ['Afis', ...room.members.filter(n => n !== 'Afis')];
+          const memberNames = ['Afis', ...liveRoom.members.filter(n => n !== 'Afis')];
           const mentions = caption ? (who !== 'Afis' && isEmptyConfirmation(caption) ? [] : findMentions(caption, memberNames, who)) : [];
           const msg = { id: newId(), from: who, text: msgText, ts: uploadedAt, mentions, attachment };
-          await pushMsg(room, msg);
-          await notifyMsg(room, msg, memberNames, caption ? '📎 ' + check.name + ' — ' + caption : '📎 ' + check.name);
+          try {
+            await putJ('file:' + fileId, {
+              file_id: fileId, room_id: liveRoom.id, uploader: who, nama: check.name,
+              ukuran: buf.byteLength, tipe: check.mime, r2_key: r2Key, uploaded_at: uploadedAt,
+            });
+            await pushMsg(liveRoom, msg);
+            await recordUpload(who, quota.q);
+          } catch (e) {
+            await Promise.all([env.HUB_FILES.delete(r2Key).catch(() => {}), KV.delete('file:' + fileId).catch(() => {})]);
+            throw e;
+          }
+          await notifyMsg(liveRoom, msg, memberNames, caption ? '📎 ' + check.name + ' — ' + caption : '📎 ' + check.name);
           return json({ ok: true, message: msg, attachment, mentions });
         }
 

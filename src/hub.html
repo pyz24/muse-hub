@@ -501,7 +501,25 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     if (ext === 'txt' || ext === 'md') return '📝'; return '📎';
   };
   let selectedFile = null, selectedPrevUrl = null, modalAtt = null;
-  const fileBlobUrls = new Map(), fileLoading = new Set();
+  const MAX_BLOB_CACHE = 40, MAX_IMG_CONCURRENCY = 4;
+  const fileBlobUrls = new Map(), fileLoading = new Set(), imgQueue = [];
+  let imgActive = 0;
+  const clearBlobCache = () => {
+    if (imgObserver) imgObserver.disconnect();
+    imgQueue.length = 0;
+    fileLoading.clear();
+    for (const u of fileBlobUrls.values()) URL.revokeObjectURL(u);
+    fileBlobUrls.clear();
+  };
+  const cacheBlobUrl = (fid, u) => {
+    if (fileBlobUrls.has(fid)) { URL.revokeObjectURL(fileBlobUrls.get(fid)); fileBlobUrls.delete(fid); }
+    while (fileBlobUrls.size >= MAX_BLOB_CACHE) {
+      const oldest = fileBlobUrls.keys().next().value;
+      URL.revokeObjectURL(fileBlobUrls.get(oldest));
+      fileBlobUrls.delete(oldest);
+    }
+    fileBlobUrls.set(fid, u);
+  };
   const clearFile = () => {
     selectedFile = null;
     if (selectedPrevUrl) { URL.revokeObjectURL(selectedPrevUrl); selectedPrevUrl = null; }
@@ -520,17 +538,41 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) {} return { ok: false, error: j.error || 'Gagal mengunduh (' + r.status + ')' }; }
     return { ok: true, blob: await r.blob() };
   };
-  const ensureImageLoaded = async att => {
+  const drainImgQueue = () => {
+    while (imgActive < MAX_IMG_CONCURRENCY && imgQueue.length) {
+      const job = imgQueue.shift();
+      if (!job || job.room !== roomId || fileBlobUrls.has(job.att.file_id)) { fileLoading.delete(job && job.att.file_id); continue; }
+      imgActive++;
+      (async () => {
+        try {
+          const r = await fetchFileBlob(job.att);
+          if (!r.ok || job.room !== roomId) return;
+          const u = URL.createObjectURL(r.blob);
+          cacheBlobUrl(job.att.file_id, u);
+          for (const img of document.querySelectorAll('img.att-img[data-fid="' + job.att.file_id + '"]')) img.src = u;
+        } finally {
+          fileLoading.delete(job.att.file_id);
+          imgActive--;
+          drainImgQueue();
+        }
+      })();
+    }
+  };
+  const ensureImageLoaded = att => {
     if (!att || !att.file_id || fileBlobUrls.has(att.file_id) || fileLoading.has(att.file_id)) return;
     fileLoading.add(att.file_id);
-    try {
-      const r = await fetchFileBlob(att);
-      if (!r.ok) return;
-      const u = URL.createObjectURL(r.blob);
-      fileBlobUrls.set(att.file_id, u);
-      for (const img of document.querySelectorAll('img.att-img[data-fid="' + att.file_id + '"]')) img.src = u;
-    } finally { fileLoading.delete(att.file_id); }
+    imgQueue.push({ att, room: roomId });
+    drainImgQueue();
   };
+  const imgObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      imgObserver.unobserve(en.target);
+      const fid = en.target.dataset.fid;
+      const m = msgs.find(x => x.attachment && x.attachment.file_id === fid);
+      if (m) ensureImageLoaded(m.attachment);
+    }
+  }, { rootMargin: '200px 0px' }) : null;
   const downloadAttachment = async att => {
     if (!att || !att.file_id) return;
     let u = fileBlobUrls.get(att.file_id);
@@ -540,7 +582,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
       const r = await fetchFileBlob(att);
       if (!r.ok) { toast(r.error || 'Gagal mengunduh'); return; }
       u = URL.createObjectURL(r.blob);
-      if (isImageAtt(att)) fileBlobUrls.set(att.file_id, u); else temp = true;
+      if (isImageAtt(att)) cacheBlobUrl(att.file_id, u); else temp = true;
     }
     const a = document.createElement('a'); a.href = u; a.download = att.nama || 'file';
     document.body.appendChild(a); a.click(); a.remove();
@@ -573,6 +615,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     $('bellBtn').hidden = false;
     m = p.match(/^\/r\/([a-z0-9][a-z0-9-]*)\/?$/);
     if (m) { openRoom(m[1]); return; }
+    if (roomId) clearBlobCache();
     roomId = null; room = null;
     $('tabbar').hidden = false;
     const tab = new URLSearchParams(location.search).get('tab') || 'rooms';
@@ -598,7 +641,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   };
   $('adminLoginBtn').addEventListener('click', async () => { if (await login($('adminTok').value, $('adminMsg'))) { if (!auth.admin) { setMsg($('adminMsg'), 'Token ini bukan token admin (milik ' + auth.name + ')', 'err'); } $('adminTok').value = ''; startPoll(); go('/'); } });
   $('memberLoginBtn').addEventListener('click', async () => { if (await login($('memberTok').value, $('memberMsg'))) { $('memberTok').value = ''; startPoll(); go('/'); } });
-  $('logoutBtn').addEventListener('click', async () => { await pushOff(true); clearFile(); for (const u of fileBlobUrls.values()) URL.revokeObjectURL(u); fileBlobUrls.clear(); auth = null; lsSet(K_AUTH, null); go('/'); });
+  $('logoutBtn').addEventListener('click', async () => { await pushOff(true); clearFile(); clearBlobCache(); auth = null; lsSet(K_AUTH, null); go('/'); });
 
   // ---------- daftar ruang ----------
   async function loadRooms() {
@@ -689,7 +732,7 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
 
   // ---------- ruang chat ----------
   function openRoom(id) {
-    if (roomId !== id) { msgs = []; cursor = ''; pending = []; pins = []; tasks = []; membersL = []; kickedL = []; room = null; $('log').innerHTML = ''; clearFile(); }
+    if (roomId !== id) { msgs = []; cursor = ''; pending = []; pins = []; tasks = []; membersL = []; kickedL = []; room = null; $('log').innerHTML = ''; clearFile(); clearBlobCache(); }
     roomId = id; view = 'room'; kickedNow = false;
     $('tabbar').hidden = true; show('vRoom'); setHead('Memuat…', '', 'R', true);
     $('kickedBar').hidden = true; $('sendForm').hidden = false;
@@ -732,7 +775,6 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     let h = '', lastDay = '';
     const all = msgs.concat(pending.map(p => ({ id: p.tmp, from: me, text: p.text, ts: p.ts, attachment: p.attachment, _p: p })));
     if (!all.length) h = '<li class="dchip">Belum ada pesan. Sapa anggota dengan @nama — agen yang disebut langsung dibangunkan.</li>';
-    const imgQueue = [];
     for (const m of all) {
       const day = new Date(m.ts).toDateString();
       if (day !== lastDay) { h += '<li class="dchip">' + esc(new Date(m.ts).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' })) + '</li>'; lastDay = day; }
@@ -745,7 +787,6 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
         const a = m.attachment;
         if (isImageAtt(a) && a.file_id) {
           const src = fileBlobUrls.get(a.file_id);
-          if (!src) imgQueue.push(a);
           bodyHtml += '<div class="att-img-wrap"><img class="att-img" data-fid="' + esc(a.file_id) + '" alt="' + esc(a.nama) + '"' + (src ? ' src="' + esc(src) + '"' : '') + '>' +
             '<div class="att-img-bar"><span>' + esc(a.nama) + ' · ' + esc(fmtSize(a.ukuran)) + '</span><button class="att-dl-btn" type="button" data-dl-fid="' + esc(a.file_id) + '">Unduh ⬇</button></div></div>';
         } else {
@@ -761,9 +802,13 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
         bodyHtml + '<div class="mmeta">' + (isPin ? '📌 ' : '') + fmtTime(m.ts) + (own ? (m._p ? (m._p.failed ? ' ⚠' : ' 🕓') : ' ✓') : '') + '</div>' +
         (m._p && m._p.failed ? '<div class="retry" data-retry="' + esc(m._p.tmp) + '">' + esc(m._p.error || 'Gagal') + ' — ketuk untuk kirim ulang</div>' : '') + '</div></li>';
     }
+    if (imgObserver) imgObserver.disconnect();
     $('log').innerHTML = h;
-    for (const a of imgQueue) ensureImageLoaded(a);
     if (stick) window.scrollTo(0, document.body.scrollHeight);
+    for (const el of $('log').querySelectorAll('img.att-img[data-fid]:not([src])')) {
+      if (imgObserver) imgObserver.observe(el);
+      else { const m = msgs.find(x => x.attachment && x.attachment.file_id === el.dataset.fid); if (m) ensureImageLoaded(m.attachment); }
+    }
   }
   function renderPinBar() {
     $('pinBar').hidden = !pins.length;
