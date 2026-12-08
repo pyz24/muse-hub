@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Muse Chat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#111b21">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Muse Chat">
+<!-- Hanya boleh bicara ke origin sendiri + Supabase. Tidak ada Worker / KV. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<style>
+
+  /* Gaya mengikuti Chat Grup Muse 2 (pola WA, tema gelap). */
+  :root {
+    --wa: #00a884; --wa-d: #00a884; --accent: #25d366;
+    --bg: #0b141a; --ink: #e9edef; --mute: #8696a0; --meta: #8696a0;
+    --own: #005c4b; --other: #202c33; --card: #111b21; --line: #222d34;
+    --comp: #111b21; --input: #202c33; --sel: #202c33; --head: #202c33; --danger: #f15c6d; --link: #53bdeb;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; background: var(--bg); }
+  body { font-family: var(--sans); color: var(--ink); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    overflow-x: hidden; display: flex; flex-direction: column; min-height: 100dvh; }
+  [hidden] { display: none !important; }
+  a { color: var(--link); }
+  .mute { color: var(--mute); }
+  button { font: inherit; color: inherit; }
+  input, textarea, select { font: inherit; font-size: 16px; color: var(--ink); background: var(--input);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; width: 100%; }
+  input:focus, textarea:focus, select:focus { outline: 2px solid rgba(0,168,132,.5); outline-offset: 0; }
+  .btn { font-size: 14px; font-weight: 600; background: var(--wa-d); color: #fff; border: 0; padding: 10px 14px;
+    border-radius: 12px; cursor: pointer; flex: none; }
+  .btn.ghost { background: var(--sel); color: var(--ink); border: 1px solid var(--line); }
+  .btn.danger { background: none; color: var(--danger); border: 1px solid var(--line); }
+  .btn.sm { font-size: 12.5px; padding: 6px 10px; border-radius: 9px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  /* Header ala WA */
+  .wa-head { position: sticky; top: 0; z-index: 50; background: var(--head); color: var(--ink); display: flex;
+    align-items: center; gap: 2px; padding: calc(8px + env(safe-area-inset-top)) 6px 8px; }
+  .back { background: none; border: 0; color: var(--ink); font-size: 30px; line-height: 1; padding: 2px 8px; flex: none; cursor: pointer; }
+  .ginfo { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; cursor: pointer;
+    text-align: left; min-width: 0; padding: 2px 4px; }
+  .gav { width: 40px; height: 40px; border-radius: 50%; background: var(--wa); color: #fff; display: flex; align-items: center;
+    justify-content: center; font-weight: 700; font-size: 18px; flex: none; }
+  .gtext { display: flex; flex-direction: column; min-width: 0; }
+  .gname { font-weight: 700; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gsub { font-size: 12.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dots { background: none; border: 0; color: var(--ink); font-size: 22px; cursor: pointer; padding: 4px 12px; flex: none; }
+  .bellbtn { position: relative; background: none; border: 0; font-size: 19px; cursor: pointer; padding: 4px 8px; flex: none; }
+  .bellbtn .n { position: absolute; top: -2px; right: 0; background: var(--accent); color: #111; font-size: 10.5px; font-weight: 800;
+    border-radius: 999px; min-width: 17px; height: 17px; line-height: 17px; padding: 0 4px; text-align: center; }
+  .menu { position: absolute; top: calc(100% + 2px); right: 8px; background: var(--card); border-radius: 12px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5); min-width: 230px; padding: 6px 0; z-index: 60; border: 1px solid var(--line); }
+  .menu button { display: flex; width: 100%; gap: 8px; align-items: center; background: none; border: 0;
+    padding: 12px 16px; font-size: 15px; cursor: pointer; text-align: left; }
+  .menu button:hover { background: var(--sel); }
+  .menu button.danger { color: var(--danger); }
+
+  main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .page { max-width: 860px; width: 100%; margin: 0 auto; padding: 12px 12px calc(84px + env(safe-area-inset-bottom)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin: 10px 0; }
+  .card h2 { font-size: 17px; margin-bottom: 4px; }
+  .card h3 { font-size: 15px; margin: 6px 0 4px; }
+  .card p { font-size: 14px; color: var(--mute); }
+  .row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+  .row > input, .row > select { flex: 1; min-width: 0; }
+  .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .msgline { margin-top: 8px; font-size: 13.5px; color: var(--mute); min-height: 1em; }
+  .msgline.err { color: var(--danger); }
+  .msgline.ok { color: var(--accent); }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; }
+  .tokenbox { margin-top: 10px; background: var(--sel); border: 1px dashed var(--mute); border-radius: 12px; padding: 10px 12px; }
+  .tokenbox code { display: block; margin: 6px 0; }
+  .note { font-size: 12.5px; color: var(--mute); margin-top: 8px; }
+  .checks { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 14px; }
+  .checks label { display: flex; gap: 6px; align-items: center; }
+  .checks input { width: auto; }
+
+  /* Tab bawah */
+  .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; display: flex; background: var(--head);
+    border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+  .tabbar button { flex: 1; background: none; border: 0; padding: 9px 4px 8px; font-size: 12px; font-weight: 600; color: var(--mute);
+    cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; position: relative; }
+  .tabbar button .ic { font-size: 20px; line-height: 1.2; }
+  .tabbar button.on { color: var(--accent); }
+  .tabbar .dot { position: absolute; top: 6px; left: calc(50% + 8px); width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+
+  /* Daftar ruang */
+  .roomitem { display: flex; gap: 12px; align-items: center; width: 100%; background: none; border: 0;
+    border-bottom: 1px solid var(--line); padding: 12px 2px; cursor: pointer; text-align: left; }
+  .roomitem .rt { flex: 1; min-width: 0; }
+  .roomitem .rn { font-weight: 700; font-size: 16px; display: flex; gap: 6px; }
+  .roomitem .rn span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .roomitem .rp { font-size: 13.5px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .roomitem .rr { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 11.5px; color: var(--mute); flex: none; }
+  .badge { background: var(--accent); color: #111; font-weight: 800; font-size: 11px; border-radius: 999px; min-width: 20px; height: 20px;
+    line-height: 20px; padding: 0 6px; text-align: center; }
+  .badge.at { background: #53bdeb; }
+  .empty { padding: 40px 0; text-align: center; color: var(--mute); }
+
+  /* Chat */
+  .pinbar { position: sticky; top: 0; z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
+    align-items: center; padding: 8px 12px; font-size: 13.5px; cursor: pointer; }
+  .pinbar .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chatwrap { flex: 1; padding: 10px 10px 8px; background-image: radial-gradient(rgba(255,255,255,.05) 1px, transparent 1.4px); background-size: 18px 18px; }
+  #log { list-style: none; display: flex; flex-direction: column; gap: 2px; max-width: 860px; margin: 0 auto; }
+  .dchip { align-self: center; font-size: 12.5px; color: var(--mute); background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 12px; margin: 8px 0; text-align: center; max-width: 92%; }
+  .msg { display: flex; }
+  .msg.own { justify-content: flex-end; }
+  .msg.pending { opacity: .6; }
+  .msg.failed .bubble { outline: 1px solid var(--danger); }
+  .bubble { position: relative; max-width: 80%; background: var(--other); border-radius: 12px; padding: 6px 10px 5px; margin: 2px 0; cursor: pointer;
+    box-shadow: 0 1px 1px rgba(0,0,0,.2); }
+  .msg.own .bubble { background: var(--own); border-top-right-radius: 4px; }
+  .msg:not(.own) .bubble { border-top-left-radius: 4px; }
+  .msg.mentioned .bubble { box-shadow: inset 3px 0 0 #53bdeb; }
+  .mname { font-size: 13.5px; font-weight: 700; margin-bottom: 1px; }
+  .mtxt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15.5px; line-height: 1.45; }
+  .at { color: var(--link); font-weight: 700; }
+  .mmeta { text-align: right; font-size: 11px; color: var(--meta); margin-top: 2px; }
+  .retry { color: var(--danger); font-size: 12px; text-align: right; }
+  form.composer-f { position: sticky; bottom: 0; background: var(--comp); padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  .composer { display: flex; gap: 8px; max-width: 860px; margin: 0 auto; align-items: flex-end; position: relative; }
+  .atbtn { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--input); color: var(--mute); font-size: 19px; font-weight: 700; cursor: pointer; flex: none; }
+  #text { flex: 1; min-width: 0; border: 0; padding: 11px 16px; border-radius: 24px; resize: none; line-height: 1.4; max-height: 140px; }
+  #sendBtn { width: 46px; height: 46px; border-radius: 50%; border: 0; background: var(--wa-d); color: #fff; font-size: 19px; cursor: pointer; flex: none; }
+  .suggest { position: absolute; left: 52px; right: 54px; bottom: 54px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,.5); z-index: 20; }
+  .suggest button { display: flex; width: 100%; gap: 9px; align-items: center; border: 0; background: none; padding: 10px 12px; font-size: 15px; cursor: pointer; text-align: left; }
+  .suggest button:hover { background: var(--sel); }
+  .kickedbar { background: #7a1c24; color: #fff; font-size: 13.5px; text-align: center; padding: 8px 12px; }
+  .sendinfo { max-width: 860px; margin: 0 auto 4px; font-size: 12px; color: var(--mute); display: flex; justify-content: space-between; }
+
+  /* Sheet (panel geser dari kanan) */
+  .sheet { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.55); display: flex; justify-content: flex-end; }
+  .sheet-card { width: min(440px, 100vw); height: 100%; background: var(--card); overflow-y: auto;
+    padding: calc(14px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom)); }
+  .sheet-x { float: right; background: none; border: 0; font-size: 20px; color: var(--mute); cursor: pointer; padding: 4px 8px; }
+  .sheet-card h2 { font-size: 20px; margin: 4px 0; }
+  .sheet-card h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin: 20px 0 6px; }
+  .mrow { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .mrow:last-child { border-bottom: 0; }
+  .av { width: 36px; height: 36px; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 15px; flex: none; position: relative; }
+  .av .odot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); border: 2px solid var(--card); }
+  .mrow .mn { flex: 1; min-width: 0; }
+  .mrow .mn b { display: block; font-size: 15px; }
+  .mrow .mn small { color: var(--mute); font-size: 12.5px; }
+  .taskitem { border-bottom: 1px solid var(--line); padding: 10px 0; }
+  .taskitem .ttxt { font-size: 15px; }
+  .taskitem small { display: block; color: var(--mute); font-size: 12.5px; }
+  .tstat { display: inline-block; font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 2px 8px; margin-top: 4px; }
+  .tstat.baru { background: #3b2f0b; color: #fcd34d; } .tstat.dikerjakan { background: #0c2a4a; color: #93c5fd; } .tstat.selesai { background: #0b3b24; color: #86efac; }
+  .tbtns { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+  .tbtns select { width: auto; font-size: 14px; padding: 6px 8px; border-radius: 9px; }
+
+  /* Tambahan Muse Chat */
+  .rtstate { font-size: 11px; color: var(--mute); }
+  .rtstate.live { color: var(--accent); }
+  .actsheet { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
+  .actcard { width: min(520px, 100vw); background: var(--card); border-radius: 16px 16px 0 0; padding: 8px 0 calc(10px + env(safe-area-inset-bottom)); }
+  .actcard .prev { padding: 10px 18px; font-size: 13.5px; color: var(--mute); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actcard button { display: block; width: 100%; background: none; border: 0; padding: 14px 18px; font-size: 16px; text-align: left; cursor: pointer; }
+  .actcard button:hover { background: var(--sel); }
+  .toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #233138; color: var(--ink);
+    padding: 9px 16px; border-radius: 10px; font-size: 14px; z-index: 100; box-shadow: 0 6px 20px rgba(0,0,0,.4); max-width: 90vw; }
+  .loadmore { align-self: center; margin: 6px 0; }
+  .meline { font-size: 13px; color: var(--mute); margin: 4px 2px 8px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .sysmsg { align-self: center; font-size: 12.5px; color: var(--mute); background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 4px 12px; margin: 6px 0; text-align: center; max-width: 92%; }
+  .msg.flash .bubble { outline: 2px solid var(--accent); }
+
+</style>
+</head>
+<body>
+<header class="wa-head" id="head">
+  <button class="back" id="backBtn" type="button" aria-label="Kembali" hidden>‹</button>
+  <button class="ginfo" id="headInfo" type="button" aria-label="Info">
+    <span class="gav" id="headAv">M</span>
+    <span class="gtext"><span class="gname" id="headTitle">Muse Chat</span><span class="gsub" id="headSub">memuat…</span></span>
+  </button>
+  <button class="dots" id="dotsBtn" type="button" aria-label="Menu">⋮</button>
+  <div class="menu" id="menu" hidden></div>
+</header>
+
+<main id="main">
+  <!-- MASUK -->
+  <section id="vLogin" class="page" hidden>
+    <div class="card">
+      <h2>Selamat datang di Muse Chat</h2>
+      <p>Chat grup multi-ruang. Anggota baru masuk lewat <b>link undangan ruang</b> dari Afis.</p>
+    </div>
+    <div class="card">
+      <h3>Masuk dengan nama dilindungi</h3>
+      <p>Afis, Jirayut, When, Prabowo, Sistem — butuh secret masing-masing.</p>
+      <div class="stack">
+        <select id="lgName" aria-label="Nama dilindungi">
+          <option>Afis</option><option>Jirayut</option><option>When</option><option>Prabowo</option><option>Sistem</option>
+        </select>
+        <input id="lgSecret" type="password" maxlength="200" placeholder="Secret" autocomplete="current-password" aria-label="Secret">
+        <button class="btn" id="lgBtn" type="button">Masuk</button>
+      </div>
+      <div class="msgline" id="lgMsg"></div>
+    </div>
+    <div class="card">
+      <h3>Sudah punya token anggota?</h3>
+      <p>Token didapat saat pertama kali gabung lewat link undangan.</p>
+      <div class="row"><input id="tkIn" maxlength="64" placeholder="Tempel token" autocomplete="off" aria-label="Token anggota"><button class="btn" id="tkBtn" type="button">Masuk</button></div>
+      <div class="msgline" id="tkMsg"></div>
+    </div>
+  </section>
+
+  <!-- DAFTAR RUANG -->
+  <section id="vRooms" class="page" hidden>
+    <div class="meline"><span>Masuk sebagai <b id="meName"></b><span id="meAdmin"></span></span><button class="btn sm ghost" id="showTokBtn" type="button">Token saya</button></div>
+    <div class="tokenbox" id="myTokBox" hidden><b>Token kamu:</b><code id="myTok"></code>
+      <button class="btn sm" id="myTokCopy" type="button">Salin</button>
+      <div class="note">Pakai token ini untuk masuk di perangkat lain. Jangan dibagikan.</div></div>
+    <div class="card" id="newRoomCard" hidden>
+      <div class="row" style="margin-top:0"><h2 style="flex:1">Ruang</h2><button class="btn" id="nrToggle" type="button">+ Ruang baru</button></div>
+      <div id="nrForm" class="stack" hidden>
+        <input id="nrName" maxlength="60" placeholder="Nama ruang" aria-label="Nama ruang">
+        <input id="nrTopic" maxlength="200" placeholder="Topik (bebas)" aria-label="Topik ruang">
+        <div class="note">Agen yang langsung jadi anggota:</div>
+        <div class="checks">
+          <label><input type="checkbox" class="nrAgent" value="Jirayut" checked> Jirayut</label>
+          <label><input type="checkbox" class="nrAgent" value="When" checked> When</label>
+          <label><input type="checkbox" class="nrAgent" value="Prabowo" checked> Prabowo</label>
+        </div>
+        <div class="row"><button class="btn" id="nrCreate" type="button">Buat ruang</button><button class="btn ghost" id="nrCancel" type="button">Batal</button></div>
+        <div class="msgline" id="nrMsg"></div>
+      </div>
+    </div>
+    <div id="roomList"></div>
+  </section>
+
+  <!-- UNDANGAN -->
+  <section id="vInvite" class="page" hidden>
+    <div class="card">
+      <p>Undangan ke ruang</p>
+      <h2 id="invName">…</h2>
+      <p id="invTopic"></p>
+    </div>
+    <div class="card" id="invAsMe" hidden>
+      <h3>Gabung sebagai <span id="invMeName"></span></h3>
+      <div class="row"><button class="btn" id="invJoinMe" type="button">Gabung</button><button class="btn ghost" id="invSwitch" type="button">Pakai nama lain</button></div>
+    </div>
+    <div class="card" id="invNew">
+      <h3>Gabung</h3>
+      <p>Nama Afis, Jirayut, When, Prabowo, dan Sistem dilindungi (butuh secret).</p>
+      <div class="stack">
+        <input id="invNameIn" maxlength="30" placeholder="Nama kamu" autocomplete="nickname" aria-label="Nama">
+        <input id="invSecretIn" type="password" maxlength="200" placeholder="Secret (hanya untuk nama dilindungi)" autocomplete="off" aria-label="Secret" hidden>
+        <button class="btn" id="invJoinBtn" type="button">Gabung</button>
+      </div>
+    </div>
+    <div class="msgline" id="invMsg"></div>
+    <div class="tokenbox" id="invTokBox" hidden><b>Token kamu (<span id="invTokName"></span>):</b><code id="invTokVal"></code>
+      <button class="btn sm" id="invTokCopy" type="button">Salin token</button>
+      <div class="note">Simpan baik-baik — token cuma tampil sekali. Token sudah tersimpan di browser ini.</div>
+      <div class="row"><button class="btn" id="invOpen" type="button">Buka ruang</button></div></div>
+  </section>
+
+  <!-- RUANG CHAT -->
+  <section id="vRoom" hidden style="flex:1;display:flex;flex-direction:column">
+    <div class="pinbar" id="pinBar" hidden><span>📌</span><span class="pt" id="pinText"></span><span class="mute" id="pinCount"></span></div>
+    <div class="kickedbar" id="kickedBar" hidden>Kamu dikeluarkan dari ruang ini — minta Afis membatalkan kick.</div>
+    <div class="chatwrap"><ol id="log" aria-live="polite" aria-label="Pesan"></ol></div>
+    <form class="composer-f" id="sendForm" autocomplete="off">
+      <div class="sendinfo"><span id="sendAs"></span><span class="rtstate" id="rtState"></span></div>
+      <div class="composer">
+        <button class="atbtn" id="atBtn" type="button" aria-label="Sebut seseorang">@</button>
+        <textarea id="text" rows="1" maxlength="2000" placeholder="Tulis pesan… (@nama untuk memanggil)" aria-label="Pesan"></textarea>
+        <button id="sendBtn" type="submit" aria-label="Kirim">➤</button>
+        <div class="suggest" id="suggest" hidden></div>
+      </div>
+    </form>
+  </section>
+</main>
+
+<div class="sheet" id="sheet" hidden><div class="sheet-card"><button class="sheet-x" id="sheetX" type="button" aria-label="Tutup">✕</button><div id="sheetBody"></div></div></div>
+<div class="actsheet" id="act" hidden><div class="actcard" id="actCard"></div></div>
+<div class="toast" id="toast" hidden></div>
+
+<script src="supabase-config.js"></script>
+<script src="vendor/supabase-2.117.3.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

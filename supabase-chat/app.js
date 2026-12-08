@@ -1,0 +1,616 @@
+// Muse Chat — SPA statis (GitHub Pages). Backend: Supabase (RPC Postgres + Realtime Broadcast).
+// Tidak ada Worker, tidak ada KV, tidak ada server sendiri. Semua akses data lewat RPC `hub_*`
+// yang memeriksa token anggota; Realtime hanya "ping" {type,id} ke topik rahasia per ruang.
+(() => {
+  'use strict';
+  const CFG = window.MUSE_CHAT_CONFIG || {};
+  const SB_URL = String(CFG.SUPABASE_URL || '').replace(/\/+$/, '');
+  const SB_KEY = String(CFG.SUPABASE_ANON_KEY || '');
+  const LS = 'musechat.v1';
+  const POLL_LIVE = 30000, POLL_DEAD = 4000;
+  const PROTECTED = ['Afis', 'Jirayut', 'When', 'Prabowo', 'Sistem'];
+  const COLORS = ['#e17076', '#7bc862', '#65aadd', '#a695e7', '#ee7aae', '#6ec9cb', '#faa774', '#e5ca77'];
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const color = n => { let h = 0; for (const c of String(n)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+  const initial = n => String(n || '?').trim().charAt(0).toUpperCase() || '?';
+  const fmtTime = ts => { const d = new Date(ts); return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }); };
+  const fmtDay = ts => { const d = new Date(ts), t = new Date(); const y = new Date(t); y.setDate(t.getDate() - 1);
+    if (d.toDateString() === t.toDateString()) return 'Hari ini'; if (d.toDateString() === y.toDateString()) return 'Kemarin';
+    return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); };
+  const fmtShort = ts => { if (!ts) return ''; const d = new Date(ts); return d.toDateString() === new Date().toDateString() ? fmtTime(ts) : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }); };
+  const isProtected = n => PROTECTED.some(p => p.toLowerCase() === String(n || '').trim().toLowerCase());
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+  // ---------- penyimpanan lokal ----------
+  const store = (() => { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })();
+  store.lastRead = store.lastRead || {};
+  const save = () => { try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {} };
+  const setIdentity = (name, token, admin) => { store.name = name; store.token = token; store.admin = !!admin; save(); };
+  const clearIdentity = () => { delete store.name; delete store.token; delete store.admin; save(); };
+
+  // ---------- API (PostgREST RPC) ----------
+  class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+  async function api(fn, args = {}, { auth = true } = {}) {
+    if (!SB_URL || !SB_KEY || /REPLACE|YOUR_/i.test(SB_URL + SB_KEY)) throw new ApiError('Supabase belum dikonfigurasi (supabase-config.js)', 0);
+    const body = { ...args };
+    if (auth && store.token) body.p_token = store.token;
+    const headers = { apikey: SB_KEY, 'Content-Type': 'application/json' };
+    if (SB_KEY.startsWith('eyJ')) headers.Authorization = 'Bearer ' + SB_KEY; // anon key gaya lama (JWT)
+    let r;
+    try { r = await fetch(SB_URL + '/rest/v1/rpc/' + fn, { method: 'POST', headers, body: JSON.stringify(body) }); }
+    catch (e) { throw new ApiError('jaringan bermasalah — coba lagi', 0); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 401 && auth && store.token) { clearIdentity(); setTimeout(route, 0); }
+      throw new ApiError((j && (j.message || j.error)) || ('HTTP ' + r.status), r.status);
+    }
+    return j;
+  }
+
+  // ---------- Realtime ----------
+  const sb = (window.supabase && SB_URL && SB_KEY) ? window.supabase.createClient(SB_URL, SB_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    realtime: { params: { eventsPerSecond: 10 } },
+  }) : null;
+
+  // ---------- UI util ----------
+  let toastT;
+  const toast = msg => { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); };
+  const line = (id, msg, kind) => { const e = $(id); e.textContent = msg || ''; e.className = 'msgline' + (kind ? ' ' + kind : ''); };
+  const copy = async text => { try { await navigator.clipboard.writeText(text); toast('Disalin'); } catch (e) { prompt('Salin:', text); } };
+  const views = ['vLogin', 'vRooms', 'vInvite', 'vRoom'];
+  const show = v => views.forEach(x => { $(x).hidden = x !== v; });
+  const setHead = (title, sub, { back = false, av = null } = {}) => {
+    $('headTitle').textContent = title; $('headSub').textContent = sub || '';
+    $('backBtn').hidden = !back; $('headAv').textContent = initial(av || title); $('headAv').style.background = av ? color(av) : '';
+  };
+  const baseUrl = () => location.href.split('#')[0].split('?')[0];
+  const inviteLink = (id, code) => baseUrl() + '#/invite/' + id + '/' + code;
+  const URL_RE = /https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]]/g;
+  const mentionify = t => esc(t).replace(/(^|[^a-zA-Z0-9_.@\/])@([A-Za-z0-9][A-Za-z0-9_.-]*)/g, '$1<span class="at">@$2</span>');
+  const linkify = s => {
+    const str = String(s == null ? '' : s); let out = '', i = 0;
+    for (const m of str.matchAll(URL_RE)) {
+      out += mentionify(str.slice(i, m.index)) + '<a href="' + esc(m[0]) + '" target="_blank" rel="noopener noreferrer">' + esc(m[0]) + '</a>';
+      i = m.index + m[0].length;
+    }
+    return out + mentionify(str.slice(i));
+  };
+
+  // ---------- menu header ----------
+  let menuItems = [];
+  const setMenu = items => { menuItems = items; $('dotsBtn').hidden = !items.length; };
+  $('dotsBtn').onclick = e => {
+    e.stopPropagation();
+    const m = $('menu');
+    if (!m.hidden) { m.hidden = true; return; }
+    m.innerHTML = menuItems.map((it, i) => '<button type="button" data-i="' + i + '"' + (it.danger ? ' class="danger"' : '') + '>' + esc(it.label) + '</button>').join('');
+    m.hidden = false;
+  };
+  $('menu').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('menu').hidden = true; menuItems[+b.dataset.i].fn(); };
+  document.addEventListener('click', () => { $('menu').hidden = true; });
+  $('backBtn').onclick = () => { location.hash = '#/'; };
+
+  // ---------- sheet ----------
+  let sheetRender = null;
+  const openSheet = render => { sheetRender = render; $('sheet').hidden = false; render($('sheetBody')); };
+  const closeSheet = () => { sheetRender = null; $('sheet').hidden = true; $('sheetBody').innerHTML = ''; };
+  const refreshSheet = () => { if (sheetRender) sheetRender($('sheetBody')); };
+  $('sheetX').onclick = closeSheet;
+  $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
+  const actions = (preview, items) => {
+    const c = $('actCard');
+    c.innerHTML = (preview ? '<div class="prev">' + esc(preview) + '</div>' : '') +
+      items.map((it, i) => '<button type="button" data-i="' + i + '"' + (it.danger ? ' style="color:var(--danger)"' : '') + '>' + esc(it.label) + '</button>').join('') +
+      '<button type="button" data-i="x" class="mute">Batal</button>';
+    $('act').hidden = false;
+    c.onclick = e => { const b = e.target.closest('button'); if (!b) return; $('act').hidden = true; if (b.dataset.i !== 'x') items[+b.dataset.i].fn(); };
+  };
+  $('act').onclick = e => { if (e.target === $('act')) $('act').hidden = true; };
+
+  // ================= ROUTER =================
+  function parseRoute() {
+    const q = new URLSearchParams(location.search);
+    if (q.get('invite')) { const [id, code] = q.get('invite').split('/'); history.replaceState(null, '', baseUrl() + '#/invite/' + id + '/' + (code || '')); }
+    const h = location.hash.replace(/^#\/?/, '');
+    const p = h.split('/').filter(Boolean);
+    if (p[0] === 'invite' && p[1]) return { v: 'invite', id: p[1], code: p[2] || '' };
+    if (p[0] === 'r' && p[1]) return { v: 'room', id: p[1], code: p[2] || '' };
+    return { v: 'home' };
+  }
+  async function route() {
+    leaveRoom();
+    closeSheet();
+    const r = parseRoute();
+    if (r.v === 'invite') return showInvite(r.id, r.code);
+    if (!store.token) { showLogin(); return; }
+    if (r.v === 'room') return openRoom(r.id, r.code);
+    return showRooms();
+  }
+  window.addEventListener('hashchange', route);
+
+  // ================= MASUK =================
+  function showLogin() {
+    show('vLogin'); setHead('Muse Chat', 'belum masuk'); setMenu([]);
+    line('lgMsg'); line('tkMsg');
+  }
+  $('lgBtn').onclick = async () => {
+    const name = $('lgName').value, secret = $('lgSecret').value;
+    if (!secret) return line('lgMsg', 'isi secret dulu', 'err');
+    line('lgMsg', 'memeriksa…');
+    try {
+      const j = await api('hub_login', { p_name: name, p_secret: secret }, { auth: false });
+      setIdentity(j.name, j.token, j.admin); $('lgSecret').value = '';
+      location.hash = '#/'; route();
+    } catch (e) { line('lgMsg', e.message, 'err'); }
+  };
+  $('tkBtn').onclick = async () => {
+    const t = $('tkIn').value.trim();
+    if (!t) return line('tkMsg', 'tempel token dulu', 'err');
+    try {
+      const j = await api('hub_me', { p_token: t }, { auth: false });
+      setIdentity(j.name, t, j.admin); $('tkIn').value = '';
+      location.hash = '#/'; route();
+    } catch (e) { line('tkMsg', e.message, 'err'); }
+  };
+  // Nama dilindungi bisa login ulang dengan secret -> token perangkat ini dicabut.
+  // Anggota biasa hanya punya token itu sebagai kunci -> cukup dihapus dari browser (token tetap berlaku).
+  const logout = async () => {
+    const prot = isProtected(store.name);
+    if (!confirm(prot ? 'Keluar dari perangkat ini? Token perangkat ini dicabut; masuk lagi pakai secret.'
+      : 'Keluar dari perangkat ini? Simpan dulu token kamu (Token saya) — hanya itu cara masuk lagi sebagai ' + store.name + '.')) return;
+    if (prot) { try { await api('hub_logout', {}); } catch (e) {} }
+    clearIdentity(); location.hash = '#/'; route();
+  };
+
+  // ================= DAFTAR RUANG =================
+  let roomsTimer = null;
+  async function showRooms() {
+    show('vRooms'); setHead('Muse Chat', 'memuat ruang…'); 
+    setMenu([{ label: 'Muat ulang', fn: loadRooms }, { label: 'Keluar (logout)', fn: logout, danger: true }]);
+    $('meName').textContent = store.name; $('meAdmin').textContent = store.admin ? ' · admin' : '';
+    $('myTokBox').hidden = true; $('newRoomCard').hidden = !store.admin;
+    await loadRooms();
+    clearInterval(roomsTimer);
+    roomsTimer = setInterval(() => { if (!$('vRooms').hidden && !document.hidden) loadRooms(); }, 15000);
+  }
+  async function loadRooms() {
+    try {
+      const j = await api('hub_rooms');
+      store.admin = j.admin; save();
+      $('newRoomCard').hidden = !j.admin;
+      $('headSub').textContent = j.rooms.length + ' ruang';
+      $('roomList').innerHTML = j.rooms.length ? j.rooms.map(r => {
+        const unread = r.last && r.last.from !== store.name && r.last.id > (store.lastRead[r.id] || 0);
+        return '<button class="roomitem" type="button" data-id="' + esc(r.id) + '">' +
+          '<span class="gav" style="background:' + color(r.name) + '">' + esc(initial(r.name)) + '</span>' +
+          '<span class="rt"><span class="rn"><span>' + esc(r.name) + '</span></span>' +
+          '<span class="rp">' + (r.last ? esc(r.last.from + ': ' + r.last.text) : esc(r.topic || 'belum ada pesan')) + '</span></span>' +
+          '<span class="rr"><span>' + esc(r.last ? fmtShort(r.last.ts) : '') + '</span>' + (unread ? '<span class="badge">baru</span>' : '') +
+          '<span>' + r.member_count + ' anggota</span></span></button>';
+      }).join('') : '<div class="empty">Belum ada ruang.' + (j.admin ? ' Buat ruang baru di atas.' : ' Minta link undangan ke Afis.') + '</div>';
+    } catch (e) { $('headSub').textContent = e.message; }
+  }
+  $('roomList').onclick = e => { const b = e.target.closest('.roomitem'); if (b) location.hash = '#/r/' + b.dataset.id; };
+  $('showTokBtn').onclick = () => { $('myTok').textContent = store.token; $('myTokBox').hidden = !$('myTokBox').hidden; };
+  $('myTokCopy').onclick = () => copy(store.token);
+  $('nrToggle').onclick = () => { $('nrForm').hidden = !$('nrForm').hidden; line('nrMsg'); };
+  $('nrCancel').onclick = () => { $('nrForm').hidden = true; };
+  $('nrCreate').onclick = async () => {
+    const name = $('nrName').value.trim();
+    if (!name) return line('nrMsg', 'nama ruang wajib', 'err');
+    const members = [...document.querySelectorAll('.nrAgent:checked')].map(x => x.value);
+    try {
+      const j = await api('hub_create_room', { p_name: name, p_topic: $('nrTopic').value.trim(), p_members: members });
+      $('nrName').value = ''; $('nrTopic').value = ''; $('nrForm').hidden = true;
+      toast('Ruang dibuat');
+      location.hash = '#/r/' + j.room.id;
+    } catch (e) { line('nrMsg', e.message, 'err'); }
+  };
+
+  // ================= UNDANGAN =================
+  let inv = null;
+  async function showInvite(id, code) {
+    inv = { id, code };
+    show('vInvite'); setHead('Undangan', 'ruang ' + id, { back: !!store.token }); setMenu([]);
+    $('invTokBox').hidden = true; line('invMsg');
+    $('invName').textContent = '…'; $('invTopic').textContent = '';
+    const asMe = !!store.token;
+    $('invAsMe').hidden = !asMe; $('invNew').hidden = asMe; $('invMeName').textContent = store.name || '';
+    $('invSecretIn').hidden = true;
+    try {
+      const j = await api('hub_room_info', { p_room_id: id, p_invite: code }, { auth: false });
+      $('invName').textContent = j.room.name; $('invTopic').textContent = (j.room.topic ? 'Topik: ' + j.room.topic + ' · ' : '') + j.room.member_count + ' anggota';
+    } catch (e) {
+      $('invName').textContent = 'Link undangan tidak valid'; line('invMsg', e.message, 'err');
+      $('invAsMe').hidden = true; $('invNew').hidden = true;
+    }
+  }
+  $('invNameIn').oninput = () => { $('invSecretIn').hidden = !isProtected($('invNameIn').value); };
+  $('invSwitch').onclick = () => { $('invAsMe').hidden = true; $('invNew').hidden = false; };
+  $('invJoinMe').onclick = async () => {
+    try {
+      await api('hub_join', { p_room_id: inv.id, p_invite: inv.code });
+      location.hash = '#/r/' + inv.id;
+    } catch (e) { line('invMsg', e.message, 'err'); }
+  };
+  $('invJoinBtn').onclick = async () => {
+    const name = $('invNameIn').value.trim(), secret = $('invSecretIn').value;
+    if (!name) return line('invMsg', 'isi nama dulu', 'err');
+    line('invMsg', 'bergabung…');
+    try {
+      const j = await api('hub_join', { p_room_id: inv.id, p_invite: inv.code, p_name: name, p_secret: secret || null }, { auth: false });
+      setIdentity(j.name, j.token, j.admin); $('invSecretIn').value = '';
+      line('invMsg', 'Berhasil gabung sebagai ' + j.name, 'ok');
+      $('invTokName').textContent = j.name; $('invTokVal').textContent = j.token; $('invTokBox').hidden = false;
+      $('invNew').hidden = true;
+    } catch (e) { line('invMsg', e.message, 'err'); }
+  };
+  $('invTokCopy').onclick = () => copy($('invTokVal').textContent);
+  $('invOpen').onclick = () => { location.hash = '#/r/' + inv.id; };
+
+  // ================= RUANG =================
+  let R = null; // state ruang aktif
+  function leaveRoom() {
+    if (!R) return;
+    clearInterval(R.poll); clearTimeout(R.stateT);
+    if (R.channel && sb) sb.removeChannel(R.channel).catch(() => {});
+    R = null;
+  }
+  async function openRoom(id, code) {
+    show('vRoom'); setHead('…', 'memuat…', { back: true });
+    $('log').innerHTML = ''; $('kickedBar').hidden = true; $('pinBar').hidden = true;
+    R = { id, msgs: new Map(), pending: new Map(), state: null, live: false, channel: null, topic: null, online: new Set(), hasMore: false };
+    const my = R;
+    try {
+      let j;
+      try { j = await api('hub_state', { p_room_id: id, p_limit: 150 }); }
+      catch (e) {
+        if (e.status === 403 && code && !/dikeluarkan/.test(e.message)) { await api('hub_join', { p_room_id: id, p_invite: code }); j = await api('hub_state', { p_room_id: id, p_limit: 150 }); }
+        else throw e;
+      }
+      if (R !== my) return;
+      applyState(j);
+      j.messages.forEach(m => R.msgs.set(m.id, m));
+      R.cursor = j.cursor;
+      R.hasMore = j.has_more;
+      renderLog(true);
+      subscribe();
+      R.poll = setInterval(() => { if (!document.hidden) fetchNew(); }, POLL_DEAD);
+    } catch (e) {
+      if (R !== my) return;
+      setHead('Ruang', e.message, { back: true });
+      if (/dikeluarkan/.test(e.message)) { $('kickedBar').hidden = false; }
+      $('log').innerHTML = '<li class="empty">' + esc(e.message) + '</li>';
+      setComposer(false);
+    }
+  }
+  function setComposer(on) { $('text').disabled = !on; $('sendBtn').disabled = !on; $('atBtn').disabled = !on; }
+  function applyState(j) {
+    R.state = j;
+    store.admin = j.admin; save();
+    const room = j.room;
+    setHead(room.name, '', { back: true, av: room.name });
+    updateSub();
+    $('sendAs').textContent = 'sebagai ' + j.me + (j.admin ? ' (admin)' : '');
+    setComposer(true); $('kickedBar').hidden = true;
+    const pins = j.pins || [];
+    $('pinBar').hidden = !pins.length;
+    if (pins.length) { $('pinText').textContent = pins[0].from + ': ' + pins[0].text; $('pinCount').textContent = pins.length > 1 ? pins.length + ' sematan' : ''; }
+    const items = [
+      { label: 'Info ruang & anggota', fn: openInfo },
+      { label: 'Tugas 📋 (' + (j.tasks || []).filter(t => t.status !== 'selesai').length + ' aktif)', fn: openTasks },
+      { label: 'Pesan disematkan 📌 (' + pins.length + ')', fn: openPins },
+      { label: 'Salin link undangan 🔗', fn: () => copy(inviteLink(room.id, room.invite_code)) },
+    ];
+    if (!j.admin) items.push({ label: 'Keluar dari ruang', danger: true, fn: leaveRoomAction });
+    else items.push({ label: 'Hapus ruang', danger: true, fn: deleteRoomAction });
+    setMenu(items);
+    if (room.signal_topic !== R.topic && R.channel) subscribe();
+    refreshSheet();
+  }
+  function updateSub() {
+    if (!R || !R.state) return;
+    const names = R.state.members.map(m => m.name);
+    const on = names.filter(n => R.online.has(n));
+    $('headSub').textContent = on.length ? on.join(', ') + ' online' : names.join(', ');
+  }
+  function subscribe() {
+    if (!sb || !R || !R.state) { setRt(false); return; }
+    const my = R;
+    if (R.channel) sb.removeChannel(R.channel).catch(() => {});
+    R.topic = R.state.room.signal_topic;
+    const ch = sb.channel(R.topic, { config: { private: false, broadcast: { self: true }, presence: { key: store.name } } });
+    R.channel = ch;
+    ch.on('broadcast', { event: 'change' }, ({ payload }) => {
+      if (R !== my) return;
+      if (payload && payload.type === 'msg') fetchNew();
+      else scheduleState(); // termasuk 'deleted': sinyal tidak dipercaya, state dicek ulang lewat RPC
+    });
+    ch.on('presence', { event: 'sync' }, () => {
+      if (R !== my) return;
+      R.online = new Set(Object.keys(ch.presenceState()));
+      updateSub(); refreshSheet();
+    });
+    ch.subscribe(status => {
+      if (R !== my) return;
+      const live = status === 'SUBSCRIBED';
+      setRt(live);
+      if (live) { ch.track({ name: store.name, at: new Date().toISOString() }).catch(() => {}); fetchNew(); }
+    });
+  }
+  function setRt(live) {
+    if (!R) return;
+    R.live = live;
+    const e = $('rtState'); e.textContent = live ? '● realtime' : '○ polling'; e.className = 'rtstate' + (live ? ' live' : '');
+    clearInterval(R.poll);
+    let n = 0;
+    R.poll = setInterval(() => { if (!document.hidden) { fetchNew(); if (live || ++n % 3 === 0) scheduleState(); } }, live ? POLL_LIVE : POLL_DEAD);
+  }
+  function scheduleState() {
+    if (!R) return;
+    clearTimeout(R.stateT);
+    const my = R;
+    R.stateT = setTimeout(async () => {
+      try { const j = await api('hub_state', { p_room_id: my.id, p_limit: 0 }); if (R === my) applyState(j); }
+      catch (e) { if (R === my) roomError(e); }
+    }, 250);
+  }
+  function roomError(e) {
+    if (e.status === 403 && !/dikeluarkan/.test(e.message)) { toast(e.message); location.hash = '#/'; return; }
+    if (e.status === 403) {
+      $('kickedBar').textContent = e.message; $('kickedBar').hidden = false; setComposer(false);
+      if (R && R.channel && sb) { sb.removeChannel(R.channel).catch(() => {}); R.channel = null; }
+      if (R) clearInterval(R.poll);
+    }
+  }
+  let fetching = false, again = false;
+  async function fetchNew() {
+    if (!R) return;
+    if (fetching) { again = true; return; }
+    fetching = true;
+    const my = R;
+    try {
+      // Cursor maju hanya dari halaman fetch (bukan dari pesan yang baru kita kirim) supaya tidak ada lubang.
+      const j = await api('hub_messages', { p_room_id: R.id, p_after_id: R.cursor || 0, p_limit: 200 });
+      if (R !== my) return;
+      R.cursor = Math.max(R.cursor || 0, j.cursor || 0);
+      if (j.messages.length >= 200) again = true;
+      let added = false;
+      for (const m of j.messages) if (!R.msgs.has(m.id)) {
+        R.msgs.set(m.id, m); added = true;
+        if (m.client_id) R.pending.delete(m.client_id);
+        if (m.kind === 'system') scheduleState();
+      }
+      if (added) renderLog();
+    } catch (e) { if (R === my) roomError(e); }
+    finally { fetching = false; if (again) { again = false; fetchNew(); } }
+  }
+  async function loadOlder() {
+    if (!R) return;
+    const before = Math.min(...[...R.msgs.keys()]);
+    try {
+      const j = await api('hub_messages', { p_room_id: R.id, p_before_id: before, p_limit: 150 });
+      j.messages.forEach(m => R.msgs.set(m.id, m));
+      R.hasMore = j.messages.length >= 150;
+      const h = document.scrollingElement.scrollHeight;
+      renderLog(false);
+      window.scrollTo(0, document.scrollingElement.scrollHeight - h);
+    } catch (e) { toast(e.message); }
+  }
+
+  function renderLog(forceBottom) {
+    if (!R) return;
+    const nearBottom = forceBottom || (window.innerHeight + window.scrollY >= document.scrollingElement.scrollHeight - 160);
+    const me = store.name;
+    const list = [...R.msgs.values()].sort((a, b) => a.id - b.id);
+    const pend = [...R.pending.values()];
+    let html = R.hasMore ? '<li class="loadmore"><button class="btn sm ghost" type="button" id="olderBtn">Muat pesan lebih lama</button></li>' : '';
+    let lastDay = '', lastFrom = '';
+    const pinned = new Set(((R.state && R.state.pins) || []).map(p => p.id));
+    for (const m of list) {
+      const day = fmtDay(m.ts);
+      if (day !== lastDay) { html += '<li class="dchip">' + esc(day) + '</li>'; lastDay = day; lastFrom = ''; }
+      if (m.kind === 'system') { html += '<li class="sysmsg">' + esc(m.text) + '</li>'; lastFrom = ''; continue; }
+      const own = m.from === me, ment = (m.mentions || []).includes(me);
+      html += '<li class="msg' + (own ? ' own' : '') + (ment ? ' mentioned' : '') + '" data-id="' + m.id + '"><div class="bubble">' +
+        (!own && m.from !== lastFrom ? '<div class="mname" style="color:' + color(m.from) + '">' + esc(m.from) + '</div>' : '') +
+        '<div class="mtxt">' + linkify(m.text) + '</div><div class="mmeta">' + (pinned.has(m.id) ? '📌 ' : '') + fmtTime(m.ts) + (own ? ' ✓' : '') + '</div></div></li>';
+      lastFrom = m.from;
+    }
+    for (const p of pend) {
+      html += '<li class="msg own ' + (p.failed ? 'failed' : 'pending') + '" data-cid="' + esc(p.cid) + '"><div class="bubble"><div class="mtxt">' + linkify(p.text) +
+        '</div><div class="mmeta">' + (p.failed ? '' : '🕓') + '</div>' + (p.failed ? '<div class="retry">gagal: ' + esc(p.err) + ' — ketuk untuk kirim ulang</div>' : '') + '</div></li>';
+    }
+    $('log').innerHTML = html || '<li class="empty">Belum ada pesan. Sapa duluan!</li>';
+    if ($('olderBtn')) $('olderBtn').onclick = loadOlder;
+    if (list.length) { store.lastRead[R.id] = list[list.length - 1].id; save(); }
+    if (nearBottom) requestAnimationFrame(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
+  }
+
+  // ---------- kirim ----------
+  async function sendPending(p) {
+    p.failed = false; renderLog(true);
+    try {
+      const j = await api('hub_send', { p_room_id: R.id, p_text: p.text, p_client_id: p.cid });
+      if (!R) return;
+      R.pending.delete(p.cid);
+      R.msgs.set(j.message.id, j.message);
+      renderLog(true);
+    } catch (e) {
+      if (!R) return;
+      p.failed = true; p.err = e.message; renderLog(true);
+      roomError(e);
+    }
+  }
+  $('sendForm').onsubmit = e => {
+    e.preventDefault();
+    const text = $('text').value.trim();
+    if (!text || !R) return;
+    $('text').value = ''; autosize(); $('suggest').hidden = true;
+    const p = { cid: uid(), text, failed: false };
+    R.pending.set(p.cid, p);
+    sendPending(p);
+    $('text').focus();
+  };
+  $('text').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('sendForm').requestSubmit(); }
+  });
+  const autosize = () => { const t = $('text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; };
+  $('text').addEventListener('input', () => { autosize(); suggest(); });
+
+  // ---------- mention ----------
+  function suggest(force) {
+    const t = $('text'), box = $('suggest');
+    if (!R || !R.state) { box.hidden = true; return; }
+    const before = t.value.slice(0, t.selectionStart);
+    const m = before.match(/(?:^|\s)@([A-Za-z0-9_.-]*)$/);
+    if (!m && !force) { box.hidden = true; return; }
+    const q = (m ? m[1] : '').toLowerCase();
+    const names = ['semua', ...R.state.members.map(x => x.name).filter(n => n !== store.name)].filter(n => n.toLowerCase().startsWith(q));
+    if (!names.length) { box.hidden = true; return; }
+    box.innerHTML = names.map(n => '<button type="button" data-n="' + esc(n) + '"><span class="av" style="width:28px;height:28px;font-size:13px;background:' + color(n) + '">' + esc(initial(n)) + '</span>' + esc(n) + '</button>').join('');
+    box.hidden = false;
+  }
+  $('suggest').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const t = $('text'), pos = t.selectionStart, before = t.value.slice(0, pos), after = t.value.slice(pos);
+    const nb = /(?:^|\s)@[A-Za-z0-9_.-]*$/.test(before) ? before.replace(/@[A-Za-z0-9_.-]*$/, '@' + b.dataset.n + ' ') : before + (before && !/\s$/.test(before) ? ' ' : '') + '@' + b.dataset.n + ' ';
+    t.value = nb + after; t.focus(); t.setSelectionRange(nb.length, nb.length); $('suggest').hidden = true; autosize();
+  };
+  $('atBtn').onclick = () => { const s = $('suggest'); if (!s.hidden) { s.hidden = true; return; } suggest(true); };
+
+  // ---------- aksi pesan ----------
+  $('log').onclick = e => {
+    const li = e.target.closest('li.msg');
+    if (!li || !R || e.target.closest('a')) return;
+    if (li.dataset.cid) { const p = R.pending.get(li.dataset.cid); if (p && p.failed) sendPending(p); return; }
+    const m = R.msgs.get(+li.dataset.id); if (!m) return;
+    const pinned = (R.state.pins || []).some(p => p.id === m.id);
+    actions(m.from + ': ' + m.text, [
+      pinned ? { label: 'Lepas sematan', fn: () => doUnpin(m.id) } : { label: 'Sematkan 📌', fn: () => doPin(m.id) },
+      { label: 'Jadikan tugas 📋', fn: () => openTasks(m.text.slice(0, 500), m.from) },
+      { label: 'Balas @' + m.from, fn: () => { const t = $('text'); t.value = '@' + m.from + ' ' + t.value; t.focus(); autosize(); } },
+      { label: 'Salin teks', fn: () => copy(m.text) },
+    ]);
+  };
+  $('pinBar').onclick = openPins;
+  async function doPin(id) { try { await api('hub_pin', { p_message_id: id }); toast('Disematkan'); scheduleState(); } catch (e) { toast(e.message); } }
+  async function doUnpin(id) { try { await api('hub_unpin', { p_message_id: id }); toast('Sematan dilepas'); scheduleState(); } catch (e) { toast(e.message); } }
+  const jump = id => {
+    closeSheet();
+    const li = document.querySelector('li.msg[data-id="' + id + '"]');
+    if (li) { li.scrollIntoView({ block: 'center' }); li.classList.add('flash'); setTimeout(() => li.classList.remove('flash'), 1500); }
+    else toast('Pesan ada di riwayat lama — muat pesan lebih lama dulu');
+  };
+
+  // ---------- sheet: pins ----------
+  function openPins() {
+    openSheet(body => {
+      const pins = (R && R.state && R.state.pins) || [];
+      body.innerHTML = '<h2>Pesan disematkan</h2>' + (pins.length ? pins.map(p =>
+        '<div class="taskitem"><div class="ttxt">' + linkify(p.text) + '</div><small>' + esc(p.from) + ' · ' + esc(fmtShort(p.ts)) + ' · disematkan ' + esc(p.by) + '</small>' +
+        '<div class="tbtns"><button class="btn sm ghost" data-jump="' + p.id + '" type="button">Lihat</button><button class="btn sm danger" data-unpin="' + p.id + '" type="button">Lepas</button></div></div>').join('')
+        : '<p class="mute" style="margin-top:12px">Belum ada. Ketuk pesan → Sematkan.</p>');
+      body.onclick = e => { const b = e.target.closest('button'); if (!b) return;
+        if (b.dataset.jump) jump(+b.dataset.jump); if (b.dataset.unpin) doUnpin(+b.dataset.unpin); };
+    });
+  }
+
+  // ---------- sheet: tugas ----------
+  function openTasks(prefill, prefTo) {
+    let draft = typeof prefill === 'string' ? prefill : '', draftTo = typeof prefTo === 'string' ? prefTo : '';
+    openSheet(body => {
+      if (!R || !R.state) return;
+      const st = R.state, me = st.me;
+      const tasks = (st.tasks || []).slice().sort((a, b) => (a.status === 'selesai') - (b.status === 'selesai') || a.id - b.id);
+      const names = st.members.map(m => m.name).filter(n => n !== 'Sistem');
+      const cur = body.querySelector('#tkText'); if (cur) { draft = cur.value; draftTo = body.querySelector('#tkTo').value; }
+      body.innerHTML = '<h2>Tugas</h2>' +
+        '<div class="stack"><textarea id="tkText" rows="2" maxlength="500" placeholder="Isi tugas" aria-label="Isi tugas"></textarea>' +
+        '<div class="row" style="margin-top:0"><select id="tkTo" aria-label="Penerima">' + names.map(n => '<option' + (n === draftTo ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select>' +
+        '<button class="btn" id="tkAdd" type="button">Tambah</button></div><div class="msgline" id="tkMsg2"></div></div>' +
+        '<h3>Daftar</h3>' + (tasks.length ? tasks.map(t => {
+          const can = st.admin || me === t.to || me === t.by, canDel = st.admin || me === t.by;
+          return '<div class="taskitem" data-tid="' + t.id + '"><div class="ttxt">' + linkify(t.text) + '</div>' +
+            '<small>untuk <b>' + esc(t.to) + '</b> · dari ' + esc(t.by) + ' · ' + esc(fmtShort(t.created_at)) + (t.done_at ? ' · selesai ' + esc(fmtShort(t.done_at)) + (t.done_by ? ' oleh ' + esc(t.done_by) : '') : '') + '</small>' +
+            '<span class="tstat ' + t.status + '">' + t.status + '</span>' +
+            (can || canDel ? '<div class="tbtns">' +
+              (can && t.status !== 'selesai' ? '<button class="btn sm" data-done="' + t.id + '" type="button">✓ Selesai</button>' : '') +
+              (can ? '<select data-st="' + t.id + '" aria-label="Status">' + ['baru', 'dikerjakan', 'selesai'].map(s => '<option' + (s === t.status ? ' selected' : '') + '>' + s + '</option>').join('') + '</select>' : '') +
+              (canDel ? '<button class="btn sm danger" data-del="' + t.id + '" type="button">Hapus</button>' : '') + '</div>' : '') + '</div>';
+        }).join('') : '<p class="mute">Belum ada tugas.</p>');
+      body.querySelector('#tkText').value = draft;
+      body.querySelector('#tkAdd').onclick = async () => {
+        const text = body.querySelector('#tkText').value.trim(), to = body.querySelector('#tkTo').value;
+        if (!text) return line('tkMsg2', 'isi tugas kosong', 'err');
+        try { await api('hub_task_add', { p_room_id: R.id, p_text: text, p_to: to }); body.querySelector('#tkText').value = ''; draft = ''; toast('Tugas ditambahkan'); scheduleState(); }
+        catch (e) { line('tkMsg2', e.message, 'err'); }
+      };
+      body.onclick = async e => {
+        const b = e.target.closest('button'); if (!b) return;
+        try {
+          if (b.dataset.done) { await api('hub_task_set', { p_task_id: +b.dataset.done, p_status: 'selesai' }); toast('Tugas selesai'); scheduleState(); }
+          if (b.dataset.del && confirm('Hapus tugas ini?')) { await api('hub_task_delete', { p_task_id: +b.dataset.del }); scheduleState(); }
+        } catch (er) { toast(er.message); }
+      };
+      body.onchange = async e => {
+        const s = e.target.closest('select[data-st]'); if (!s) return;
+        try { await api('hub_task_set', { p_task_id: +s.dataset.st, p_status: s.value }); scheduleState(); } catch (er) { toast(er.message); }
+      };
+    });
+  }
+
+  // ---------- sheet: info ----------
+  function openInfo() {
+    openSheet(body => {
+      if (!R || !R.state) return;
+      const st = R.state, room = st.room, link = inviteLink(room.id, room.invite_code);
+      const kindLbl = k => k === 'owner' ? 'pemilik · admin' : k === 'protected' ? 'nama dilindungi' : 'anggota';
+      body.innerHTML = '<h2>' + esc(room.name) + '</h2><p class="mute">' + esc(room.topic || 'tanpa topik') + '</p>' +
+        (st.admin ? '<div class="stack"><input id="edName" maxlength="60" aria-label="Nama ruang"><input id="edTopic" maxlength="200" placeholder="Topik" aria-label="Topik"><button class="btn sm ghost" id="edSave" type="button">Simpan nama/topik</button></div>' : '') +
+        '<h3>Link undangan</h3><div class="tokenbox" style="margin-top:0"><code id="invLinkTxt">' + esc(link) + '</code>' +
+        '<div class="tbtns"><button class="btn sm" id="invCopy" type="button">Salin</button>' + (navigator.share ? '<button class="btn sm ghost" id="invShare" type="button">Bagikan</button>' : '') +
+        (st.admin ? '<button class="btn sm danger" id="invRotate" type="button">Ganti link</button>' : '') + '</div>' +
+        '<div class="note">Siapa pun yang punya link ini bisa gabung dengan nama baru. "Ganti link" membuat link lama tidak berlaku.</div></div>' +
+        '<h3>Anggota (' + st.members.length + ')</h3>' + st.members.map(m =>
+          '<div class="mrow"><span class="av" style="background:' + color(m.name) + '">' + esc(initial(m.name)) + (R.online.has(m.name) ? '<span class="odot"></span>' : '') + '</span>' +
+          '<span class="mn"><b>' + esc(m.name) + (m.name === st.me ? ' (kamu)' : '') + '</b><small>' + kindLbl(m.kind) + (R.online.has(m.name) ? ' · online' : m.last_seen ? ' · pesan terakhir ' + esc(fmtShort(m.last_seen)) : '') + '</small></span>' +
+          (st.admin && m.kind !== 'owner' ? '<button class="btn sm danger" data-kick="' + esc(m.name) + '" type="button">Kick</button>' : '') + '</div>').join('') +
+        (st.admin ? '<div class="row"><input id="addName" maxlength="30" placeholder="Tambah nama terdaftar (mis. When)" aria-label="Tambah anggota"><button class="btn sm" id="addBtn" type="button">Tambah</button></div>' +
+          '<h3>Dikeluarkan (' + (st.kicked || []).length + ')</h3>' + ((st.kicked || []).length ? st.kicked.map(n =>
+            '<div class="mrow"><span class="av" style="background:#555">' + esc(initial(n)) + '</span><span class="mn"><b>' + esc(n) + '</b><small>tidak bisa baca/kirim/gabung</small></span>' +
+            '<button class="btn sm ghost" data-unkick="' + esc(n) + '" type="button">Batalkan kick</button></div>').join('') : '<p class="mute">Tidak ada.</p>') : '') +
+        '<div class="msgline" id="infoMsg"></div>';
+      if (st.admin) { body.querySelector('#edName').value = room.name; body.querySelector('#edTopic').value = room.topic || ''; }
+      body.onclick = async e => {
+        const b = e.target.closest('button'); if (!b) return;
+        try {
+          if (b.id === 'invCopy') copy(link);
+          else if (b.id === 'invShare') navigator.share({ title: room.name, text: 'Gabung ke ruang ' + room.name, url: link }).catch(() => {});
+          else if (b.id === 'invRotate') { if (confirm('Ganti link undangan? Link lama tidak berlaku lagi.')) { await api('hub_update_room', { p_room_id: room.id, p_rotate_invite: true }); toast('Link undangan diganti'); scheduleState(); } }
+          else if (b.id === 'edSave') { await api('hub_update_room', { p_room_id: room.id, p_name: body.querySelector('#edName').value, p_topic: body.querySelector('#edTopic').value }); toast('Disimpan'); scheduleState(); }
+          else if (b.id === 'addBtn') { const n = body.querySelector('#addName').value.trim(); if (n) { await api('hub_add_member', { p_room_id: room.id, p_name: n }); toast(n + ' ditambahkan'); scheduleState(); } }
+          else if (b.dataset.kick) { if (confirm('Kick ' + b.dataset.kick + ' dari ruang ini?')) { await api('hub_kick', { p_room_id: room.id, p_name: b.dataset.kick }); toast(b.dataset.kick + ' di-kick'); scheduleState(); } }
+          else if (b.dataset.unkick) { await api('hub_unkick', { p_room_id: room.id, p_name: b.dataset.unkick }); toast('Kick dibatalkan'); scheduleState(); }
+        } catch (er) { line('infoMsg', er.message, 'err'); }
+      };
+    });
+  }
+  async function leaveRoomAction() {
+    if (!confirm('Keluar dari ruang ini?')) return;
+    try { await api('hub_leave', { p_room_id: R.id }); location.hash = '#/'; } catch (e) { toast(e.message); }
+  }
+  async function deleteRoomAction() {
+    if (!confirm('Hapus ruang "' + R.state.room.name + '" beserta semua pesannya? Tidak bisa dibatalkan.')) return;
+    try { await api('hub_delete_room', { p_room_id: R.id }); location.hash = '#/'; } catch (e) { toast(e.message); }
+  }
+  $('headInfo').onclick = () => { if (R && R.state) openInfo(); };
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && R) { fetchNew(); scheduleState(); } });
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  route();
+})();
