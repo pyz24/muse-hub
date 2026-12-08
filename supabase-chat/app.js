@@ -28,7 +28,10 @@
   const store = (() => { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })();
   store.lastRead = store.lastRead || {};
   const save = () => { try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {} };
-  const setIdentity = (name, token, admin) => { store.name = name; store.token = token; store.admin = !!admin; save(); };
+  const setIdentity = (name, token, admin) => {
+    if (store.token && store.token !== token && store.pushFor && store.pushFor !== name) dropPush(store.token);
+    store.name = name; store.token = token; store.admin = !!admin; save();
+  };
   const clearIdentity = () => { delete store.name; delete store.token; delete store.admin; save(); };
 
   // ---------- API (PostgREST RPC) ----------
@@ -430,7 +433,7 @@
       html += '<li class="msg own ' + (p.failed ? 'failed' : 'pending') + '" data-cid="' + esc(p.cid) + '"><div class="bubble"><div class="mtxt">' + linkify(p.text) +
         '</div><div class="mmeta">' + (p.failed ? '' : p.file ? '🕓 ' + (p.pct || 0) + '%' : '🕓') + '</div>' + (p.failed ? '<div class="retry">gagal: ' + esc(p.err) + ' — ketuk untuk kirim ulang</div>' : '') + '</div></li>';
     }
-    const keep = new Map([...$('log').querySelectorAll('.mfile[data-ok]')].map(el => [el.dataset.fid, el]));
+    const keep = new Map([...$('log').querySelectorAll('.mfile[data-ok]')].filter(el => urlLive(el.dataset.fid)).map(el => [el.dataset.fid, el]));
     $('log').innerHTML = html || '<li class="empty">Belum ada pesan. Sapa duluan!</li>';
     $('log').querySelectorAll('.mfile[data-fid]').forEach(el => { const o = keep.get(el.dataset.fid); if (o) el.replaceWith(o); else if (el.querySelector('.ph')) wantUrl(el.dataset.fid); });
     R.stick = nearBottom;
@@ -656,6 +659,23 @@
     if (f.kind === 'video') return '<video src="' + url + '" controls playsinline preload="metadata"></video><a class="mute" href="' + dl + '" rel="noopener" style="font-size:12px">⬇ Unduh ' + label + '</a>';
     return '<a class="fdl" href="' + dl + '" rel="noopener" download><span>' + (f.mime === 'application/zip' ? '🗜️' : '📄') + '</span><b>' + esc(f.name) + '</b><span class="mute">' + fmtSize(f.size) + ' ⬇</span></a>';
   }
+  const urlLive = id => { const u = fileUrls.get(id); return !!(u && u.exp > Date.now()); };
+  // Signed URL kedaluwarsa (1 jam): perbarui sebelum habis, juga saat ruang dibiarkan terbuka tanpa pesan baru.
+  function refreshUrls() {
+    if (!R) return;
+    $('log').querySelectorAll('.mfile[data-ok]').forEach(el => {
+      if (urlLive(el.dataset.fid)) return;
+      const v = el.querySelector('video');
+      if (v && !v.paused) return;
+      delete el.dataset.ok; wantUrl(el.dataset.fid);
+    });
+  }
+  setInterval(refreshUrls, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshUrls(); });
+  $('log').addEventListener('click', e => {
+    const el = e.target.closest('.mfile[data-fid]');
+    if (el && e.target.closest('a') && !urlLive(el.dataset.fid)) { e.preventDefault(); delete el.dataset.ok; wantUrl(el.dataset.fid); }
+  }, true);
   function wantUrl(id) {
     const u = fileUrls.get(id);
     if (u && (u.exp > Date.now() || u.err)) return;
@@ -785,6 +805,16 @@
     try { sub = await pushSub(); } catch (e) {}
     try { j = await api('hub_push_status', { p_endpoint: sub ? sub.endpoint : null }); }
     catch (e) { return e.status === 404 ? { state: 'off-server', text: 'belum tersedia — migrasi push.sql belum diterapkan' } : { state: 'error', text: e.message }; }
+    // Langganan browser milik akun lain di perangkat ini (ganti akun): cabut agar notifikasinya tidak tampil lagi.
+    if (sub && !j.subscribed && store.pushFor !== store.name) {
+      await sub.unsubscribe().catch(() => {}); sub = null;
+    }
+    // Kunci VAPID server diganti: langganan lama ditolak layanan push -> ganti otomatis (izin sudah diberikan).
+    if (sub && !sameKey(sub) && store.pushFor === store.name) {
+      try { await api('hub_push_unsubscribe', { p_endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe().catch(() => {}); sub = null;
+        if (Notification.permission === 'granted') { const reg = await swReady(); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) }); j = await saveSub(sub); } }
+      catch (e) { return { state: 'off', text: 'nonaktif — kunci server berubah, nyalakan ulang notifikasi', warn: e.message }; }
+    }
     // Langganan browser masih ada tapi belum/tidak tercatat (mis. token baru): sinkronkan ulang untuk anggota yang sama.
     if (sub && !j.subscribed && Notification.permission === 'granted' && store.pushFor === store.name && sameKey(sub)) {
       try { j = await saveSub(sub); } catch (e) {}
@@ -821,6 +851,15 @@
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) });
     await saveSub(sub);
     store.pushFor = store.name; save();
+  }
+  // Ganti akun tanpa "Keluar": hapus langganan akun lama (dengan token lama) + cabut di browser.
+  async function dropPush(oldToken) {
+    delete store.pushFor; save(); pushChecked = false;
+    if (!pushSupported()) return;
+    const sub = await pushSub().catch(() => null);
+    if (!sub) return;
+    await api('hub_push_unsubscribe', { p_endpoint: sub.endpoint, p_token: oldToken }, { auth: false }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
   }
   async function pushDisable() {
     delete store.pushFor; save();

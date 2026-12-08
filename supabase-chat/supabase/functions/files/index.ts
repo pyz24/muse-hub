@@ -70,11 +70,18 @@ const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
 };
 MAGIC.jpeg = MAGIC.jpg;
 
+// Hapus objek upload lama yang tak pernah di-finish (termasuk link yang dibuat sebelum anggota di-kick).
+async function gc() {
+  const g = await rpc('files_svc_gc', {});
+  if (g.paths?.length) await storage('DELETE', `/object/${BUCKET}`, { prefixes: g.paths }).then(x => x.body?.cancel());
+}
+
 async function begin(token: string, b: Record<string, unknown>) {
   const j = await rpc('files_svc_begin', { p_token: token, p_room_id: String(b.room ?? ''), p_name: String(b.name ?? ''), p_mime: String(b.mime ?? ''), p_size: Number(b.size) || 0 });
   const r = await storage('POST', `/object/upload/sign/${BUCKET}/${objPath(j.path)}`, {});
   const s = await r.json().catch(() => ({}));
   if (!r.ok || !s.url) throw new HttpError(502, 'gagal membuat URL upload: ' + (s.message || r.status));
+  await gc().catch(() => {});
   return { ok: true, file: j.file, upload_url: '/storage/v1' + s.url, max: MAX };
 }
 

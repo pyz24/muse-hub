@@ -127,6 +127,23 @@ check('C (bukan anggota) tidak mendapat URL', s == 200 and j.get('urls') == {}, 
 s, j = rpc('hub_messages', p_token=C, p_room_id=RID)
 check('C tidak bisa membaca pesan ruang', s == 403, j)
 
+print('== nama file: mention & nama panjang ==')
+r = upload(A, RID, 'catatan @' + NB + ' @semua.pdf', PDF, 'application/pdf')
+check('tanpa caption: nama file dengan @nama/@semua TIDAK jadi mention', r[0] == 'finish' and r[1] == 200 and r[2]['message']['mentions'] == [] and r[2]['message']['text'] == '📎 catatan @' + NB + ' @semua.pdf', r)
+longname = 'x' * 130 + '.pdf'
+r = upload(A, RID, longname, PDF, 'application/pdf')
+nm = r[2]['message']['file']['name'] if r[1] == 200 else ''
+check('nama > 120 karakter: ekstensi tetap .pdf, diterima', r[0] == 'finish' and r[1] == 200 and nm.endswith('.pdf') and len(nm) <= 120, (r[:2], nm))
+if DB:
+    s, j = fn(A, action='begin', room=RID, name='basi.png', mime='image/png', size=len(PNG))
+    http('PUT', URL + j['upload_url'], PNG, {'Content-Type': 'image/png', 'x-upsert': 'false'})
+    path = j['upload_url'].split('/chat-files/')[1].split('?')[0]
+    psql("update hub.files set created_at = now() - interval '4 hours' where id = '%s'" % j['file']['id'])
+    fn(A, action='begin', room=RID, name='pemicu.png', mime='image/png', size=len(PNG))
+    check('upload pending > 3 jam dibersihkan (baris + objek storage)',
+          psql("select count(*) from hub.files where id='%s'" % j['file']['id']) == '0'
+          and psql("select count(*) from storage.objects where bucket_id='chat-files' and name='%s'" % path) == '0')
+
 print('== isi file dicek di server ==')
 r = upload(A, RID, 'bukan-gambar.png', EXE, 'image/png')
 check('exe yang diganti nama .png ditolak saat finish (415)', r[0] == 'finish' and r[1] == 415, r)

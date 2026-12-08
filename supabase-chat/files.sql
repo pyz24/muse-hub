@@ -89,8 +89,12 @@ begin
   perform hub._files_svc_only();
   m := hub._auth(p_token);
   r := hub._room_for(m, p_room_id);
-  nm := left(btrim(regexp_replace(coalesce(p_name, ''), '[\/\\[:cntrl:]]+', '_', 'g')), 120);
+  nm := btrim(regexp_replace(coalesce(p_name, ''), '[\/\\[:cntrl:]]+', '_', 'g'));
   e := lower(substring(nm from '\.([A-Za-z0-9]{1,5})$'));
+  -- Ekstensi diambil dari nama lengkap; hanya nama dasarnya yang dipendekkan (maks 120 karakter total).
+  if e is not null and char_length(nm) > 120 then
+    nm := btrim(left(left(nm, char_length(nm) - char_length(e) - 1), 119 - char_length(e))) || '.' || e;
+  end if;
   select * into ft from hub._file_type(e);
   if nm = '' or ft.mime is null then
     perform hub._fail(415, 'jenis file tidak diizinkan — hanya gambar (jpg/png/gif/webp), video (mp4/webm/mov), pdf, zip');
@@ -104,7 +108,6 @@ begin
   if (select count(*) from hub.files where uploader = m.name and created_at > now() - interval '10 minutes') >= 20 then
     perform hub._fail(429, 'terlalu banyak upload (maks 20 per 10 menit) — coba lagi sebentar');
   end if;
-  delete from hub.files where uploader = m.name and status = 'pending' and created_at < now() - interval '1 day';
   insert into hub.files (room_id, uploader, name, ext, mime, kind, size, path)
   values (r.id, m.name, nm, e, ft.mime, ft.kind, p_size, r.id || '/' || gen_random_uuid()::text || '.' || e)
   returning * into f;
@@ -137,8 +140,12 @@ begin
   if not found then perform hub._fail(404, 'upload tidak ditemukan atau sudah dikirim'); end if;
   if p_size is null or p_size < 1 or p_size > 10485760 then perform hub._fail(413, 'file maksimal 10 MB'); end if;
   if p_mime is distinct from f.mime then perform hub._fail(415, 'tipe file di storage tidak cocok'); end if;
-  j := public.hub_send(f.room_id, coalesce(nullif(btrim(coalesce(p_caption, '')), ''), '📎 ' || f.name), null, p_client_id, p_token);
+  -- Mention hanya dari caption yang diketik; tanpa caption nama file dipasang setelah insert (tidak diparse mention).
+  j := public.hub_send(f.room_id, coalesce(nullif(btrim(coalesce(p_caption, '')), ''), '📎'), null, p_client_id, p_token);
   select * into x from hub.messages where id = (j -> 'message' ->> 'id')::bigint;
+  if x.text = '📎' and not coalesce((j ->> 'duplicate')::boolean, false) then
+    update hub.messages set text = '📎 ' || f.name, mentions = '{}' where id = x.id returning * into x;
+  end if;
   if exists (select 1 from hub.files where message_id = x.id) then
     perform hub._fail(409, 'client_id sudah dipakai pesan lain');
   end if;
@@ -155,6 +162,21 @@ begin
   m := hub._auth(p_token);
   delete from hub.files where id = p_file_id and uploader = m.name and status = 'pending' returning path into p;
   return jsonb_build_object('ok', true, 'path', p);
+end $$;
+
+-- Upload yang tak pernah diselesaikan (signed upload URL Storage berlaku 2 jam): baris > 3 jam dihapus,
+-- path-nya dikembalikan agar Edge Function menghapus objeknya (juga milik anggota yang sudah di-kick).
+create or replace function public.files_svc_gc() returns jsonb
+language plpgsql security definer set search_path = hub, extensions, pg_temp as $$
+declare ps jsonb;
+begin
+  perform hub._files_svc_only();
+  with d as (
+    delete from hub.files where id in (
+      select id from hub.files where status = 'pending' and created_at < now() - interval '3 hours' limit 100)
+    returning path)
+  select coalesce(jsonb_agg(path), '[]'::jsonb) into ps from d;
+  return jsonb_build_object('ok', true, 'paths', ps);
 end $$;
 
 -- 4) Path file (siap) yang boleh diunduh pemilik token: hanya ruang tempat ia anggota aktif (pemilik: semua).

@@ -201,6 +201,19 @@ try {
     const s2 = await rpc('hub_push_status', { p_token: ja.token, p_endpoint: ep });
     const still = await a.evaluate(async () => !!(await (await navigator.serviceWorker.ready).pushManager.getSubscription()));
     check('push: matikan -> langganan browser dicabut + baris server dihapus', s2.subscribed === false && !still, { s2, still });
+    // Ganti akun di perangkat yang sama: langganan akun lama tidak boleh tetap aktif.
+    await a.locator('#pushToggle').waitFor({ timeout: 10000 });
+    await a.click('#pushToggle');
+    await a.locator('#pushState.on').waitFor({ timeout: 20000 });
+    await a.evaluate(([n, t, prev]) => { const st = JSON.parse(localStorage.getItem('musechat.v1')); Object.assign(st, { name: n, token: t, pushFor: prev }); localStorage.setItem('musechat.v1', JSON.stringify(st)); }, [jb.name, jb.token, ja.name]);
+    await a.reload();
+    await a.click('#pushBtn');
+    await a.locator('#pushState.off').waitFor({ timeout: 15000 }).catch(() => {});
+    const gone = await a.evaluate(async () => !(await (await navigator.serviceWorker.ready).pushManager.getSubscription()));
+    check('push: ganti akun -> langganan akun lama dicabut di browser, status akun baru "nonaktif"', gone && await a.isVisible('#pushState.off'), await a.textContent('#pushState'));
+    await a.evaluate(([n, t]) => { const st = JSON.parse(localStorage.getItem('musechat.v1')); Object.assign(st, { name: n, token: t }); delete st.pushFor; localStorage.setItem('musechat.v1', JSON.stringify(st)); }, [ja.name, ja.token]);
+    await a.keyboard.press('Escape').catch(() => {});
+    await a.reload();
   }
   await sw.evaluate(rid => openFromNotification({ url: self.registration.scope + '#/r/' + rid }), RID);
   check('notificationclick: jendela terbuka dipindah ke ruang yang benar', await a.waitForFunction(rid => location.hash === '#/r/' + rid && !document.querySelector('#vRoom').hidden, RID, { timeout: 10000 }).then(() => true, () => false), await a.evaluate(() => location.hash));

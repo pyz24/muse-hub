@@ -139,6 +139,9 @@ ruang yang pemanggilnya masih anggota.
 
 Ditolak di server (bukan hanya di klien): ekstensi/tipe di luar daftar (exe, msi, bat, sh, js, html, svg, apk, …),
 ekstensi ≠ tipe, isi ≠ tipe (mis. `.exe` diganti nama `.png`), > 10 MB, file kosong, bukan anggota/di-kick.
+- Signed upload URL dari Storage tidak bisa dicabut sebelum kedaluwarsa (2 jam): anggota yang di-kick setelah `begin` masih bisa
+  mengunggah objek, tetapi `finish` menolaknya (tak pernah jadi pesan / tak bisa diunduh), dan upload yang tidak di-`finish`
+  dihapus otomatis (baris + objek) setelah 3 jam.
 Bucket `chat-files` privat dengan batas ukuran + daftar MIME di Storage sendiri, dan policy RESTRICTIVE yang menolak
 semua akses langsung anon/authenticated.
 
