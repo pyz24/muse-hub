@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Muse Chat">
 <!-- Hanya boleh bicara ke origin sendiri + Supabase. Tidak ada Worker / KV. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.supabase.co; media-src 'self' https://*.supabase.co; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -27,7 +27,8 @@
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; background: var(--bg); }
+  /* Tanpa height:100% di body: body harus tumbuh setinggi isi agar header sticky tetap di atas saat halaman digulir. */
+  html, body { background: var(--bg); }
   body { font-family: var(--sans); color: var(--ink); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased;
     overflow-x: hidden; display: flex; flex-direction: column; min-height: 100dvh; }
   [hidden] { display: none !important; }
@@ -109,7 +110,7 @@
   .empty { padding: 40px 0; text-align: center; color: var(--mute); }
 
   /* Chat */
-  .pinbar { position: sticky; top: 0; z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
+  .pinbar { position: sticky; top: var(--head-h, 0px); z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
     align-items: center; padding: 8px 12px; font-size: 13.5px; cursor: pointer; }
   .pinbar .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chatwrap { flex: 1; padding: 10px 10px 8px; background-image: radial-gradient(rgba(255,255,255,.05) 1px, transparent 1.4px); background-size: 18px 18px; }
@@ -126,6 +127,12 @@
   .msg:not(.own) .bubble { border-top-left-radius: 4px; }
   .msg.mentioned .bubble { box-shadow: inset 3px 0 0 #53bdeb; }
   .mname { font-size: 13.5px; font-weight: 700; margin-bottom: 1px; }
+  .mfile { margin: 2px 0 4px; }
+  .mfile img, .mfile video { display: block; max-width: min(320px, 100%); max-height: 360px; border-radius: 8px; background: #0003; }
+  .mfile img { cursor: zoom-in; }
+  .mfile .fdl { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; background: #0002; color: inherit; text-decoration: none; }
+  .mfile .fdl b { overflow-wrap: anywhere; font-weight: 600; }
+  .mfile .ph { padding: 8px 10px; border-radius: 8px; background: #0002; font-size: 13px; }
   .mtxt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15.5px; line-height: 1.45; }
   .at { color: var(--link); font-weight: 700; }
   .mmeta { text-align: right; font-size: 11px; color: var(--meta); margin-top: 2px; }
@@ -180,6 +187,12 @@
   .sysmsg { align-self: center; font-size: 12.5px; color: var(--mute); background: var(--card); border: 1px solid var(--line); border-radius: 8px;
     padding: 4px 12px; margin: 6px 0; text-align: center; max-width: 92%; }
   .msg.flash .bubble { outline: 2px solid var(--accent); }
+  .pushstate { margin: 12px 0 4px; padding: 10px 12px; border-radius: 12px; font-size: 14.5px; font-weight: 600; background: var(--sel); border: 1px solid var(--line); }
+  .pushstate.on { background: #0b3b24; color: #86efac; border-color: #14532d; }
+  .pushstate.denied, .pushstate.error { background: #3b0b14; color: #fca5a5; border-color: #7a1c24; }
+  .switchrow { display: flex; gap: 10px; align-items: center; margin: 12px 0 4px; font-size: 15px; cursor: pointer; }
+  .switchrow input { width: 22px; height: 22px; flex: none; accent-color: var(--wa); }
+  .steps { margin: 4px 0 0 20px; font-size: 13.5px; color: var(--mute); }
 
 </style>
 </head>
@@ -190,6 +203,7 @@
     <span class="gav" id="headAv">M</span>
     <span class="gtext"><span class="gname" id="headTitle">Muse Chat</span><span class="gsub" id="headSub">memuat…</span></span>
   </button>
+  <button class="bellbtn" id="pushBtn" type="button" aria-label="Notifikasi push" title="Notifikasi push" hidden>🔕</button>
   <button class="dots" id="dotsBtn" type="button" aria-label="Menu">⋮</button>
   <div class="menu" id="menu" hidden></div>
 </header>
@@ -281,6 +295,8 @@
       <div class="sendinfo"><span id="sendAs"></span><span class="rtstate" id="rtState"></span></div>
       <div class="composer">
         <button class="atbtn" id="atBtn" type="button" aria-label="Sebut seseorang">@</button>
+        <button class="atbtn" id="fileBtn" type="button" aria-label="Lampirkan file" title="Lampirkan gambar, video, pdf, zip (maks 10 MB)">📎</button>
+        <input type="file" id="fileIn" hidden accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,video/quicktime,application/pdf,application/zip,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov,.pdf,.zip">
         <textarea id="text" rows="1" maxlength="2000" placeholder="Tulis pesan… (@nama untuk memanggil)" aria-label="Pesan"></textarea>
         <button id="sendBtn" type="submit" aria-label="Kirim">➤</button>
         <div class="suggest" id="suggest" hidden></div>
