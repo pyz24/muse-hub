@@ -143,7 +143,7 @@ begin
   -- Mention hanya dari caption yang diketik; tanpa caption nama file dipasang setelah insert (tidak diparse mention).
   j := public.hub_send(f.room_id, coalesce(nullif(btrim(coalesce(p_caption, '')), ''), '📎'), null, p_client_id, p_token);
   select * into x from hub.messages where id = (j -> 'message' ->> 'id')::bigint;
-  if x.text = '📎' and not coalesce((j ->> 'duplicate')::boolean, false) then
+  if nullif(btrim(coalesce(p_caption, '')), '') is null and not coalesce((j ->> 'duplicate')::boolean, false) then
     update hub.messages set text = '📎 ' || f.name, mentions = '{}' where id = x.id returning * into x;
   end if;
   if exists (select 1 from hub.files where message_id = x.id) then
@@ -172,7 +172,7 @@ declare ps jsonb;
 begin
   perform hub._files_svc_only();
   with d as (
-    delete from hub.files where id in (
+    delete from hub.files where status = 'pending' and id in (
       select id from hub.files where status = 'pending' and created_at < now() - interval '3 hours' limit 100)
     returning path)
   select coalesce(jsonb_agg(path), '[]'::jsonb) into ps from d;

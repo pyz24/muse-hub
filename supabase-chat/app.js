@@ -433,7 +433,7 @@
       html += '<li class="msg own ' + (p.failed ? 'failed' : 'pending') + '" data-cid="' + esc(p.cid) + '"><div class="bubble"><div class="mtxt">' + linkify(p.text) +
         '</div><div class="mmeta">' + (p.failed ? '' : p.file ? '🕓 ' + (p.pct || 0) + '%' : '🕓') + '</div>' + (p.failed ? '<div class="retry">gagal: ' + esc(p.err) + ' — ketuk untuk kirim ulang</div>' : '') + '</div></li>';
     }
-    const keep = new Map([...$('log').querySelectorAll('.mfile[data-ok]')].filter(el => urlLive(el.dataset.fid)).map(el => [el.dataset.fid, el]));
+    const keep = new Map([...$('log').querySelectorAll('.mfile[data-ok]')].filter(el => urlLive(el.dataset.fid) || playing(el)).map(el => [el.dataset.fid, el]));
     $('log').innerHTML = html || '<li class="empty">Belum ada pesan. Sapa duluan!</li>';
     $('log').querySelectorAll('.mfile[data-fid]').forEach(el => { const o = keep.get(el.dataset.fid); if (o) el.replaceWith(o); else if (el.querySelector('.ph')) wantUrl(el.dataset.fid); });
     R.stick = nearBottom;
@@ -659,14 +659,16 @@
     if (f.kind === 'video') return '<video src="' + url + '" controls playsinline preload="metadata"></video><a class="mute" href="' + dl + '" rel="noopener" style="font-size:12px">⬇ Unduh ' + label + '</a>';
     return '<a class="fdl" href="' + dl + '" rel="noopener" download><span>' + (f.mime === 'application/zip' ? '🗜️' : '📄') + '</span><b>' + esc(f.name) + '</b><span class="mute">' + fmtSize(f.size) + ' ⬇</span></a>';
   }
+  const playing = el => { const v = el.querySelector('video'); return !!(v && !v.paused && !v.ended); };
+  // Posisi baca terkini (bukan saat render terakhir): scroll ke bawah otomatis hanya jika pembaca memang di bawah.
+  window.addEventListener('scroll', () => { if (R) R.stick = window.innerHeight + window.scrollY >= document.scrollingElement.scrollHeight - 160; }, { passive: true });
   const urlLive = id => { const u = fileUrls.get(id); return !!(u && u.exp > Date.now()); };
   // Signed URL kedaluwarsa (1 jam): perbarui sebelum habis, juga saat ruang dibiarkan terbuka tanpa pesan baru.
   function refreshUrls() {
     if (!R) return;
     $('log').querySelectorAll('.mfile[data-ok]').forEach(el => {
       if (urlLive(el.dataset.fid)) return;
-      const v = el.querySelector('video');
-      if (v && !v.paused) return;
+      if (playing(el)) return;
       delete el.dataset.ok; wantUrl(el.dataset.fid);
     });
   }

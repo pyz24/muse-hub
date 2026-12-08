@@ -71,7 +71,10 @@ const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
 MAGIC.jpeg = MAGIC.jpg;
 
 // Hapus objek upload lama yang tak pernah di-finish (termasuk link yang dibuat sebelum anggota di-kick).
+// Juga dipanggil (dibatasi tiap 5 menit per instance) saat anggota membuka ruang (`urls`), bukan hanya saat upload baru.
+let lastGc = 0;
 async function gc() {
+  lastGc = Date.now();
   const g = await rpc('files_svc_gc', {});
   if (g.paths?.length) await storage('DELETE', `/object/${BUCKET}`, { prefixes: g.paths }).then(x => x.body?.cancel());
 }
@@ -118,6 +121,7 @@ async function urls(token: string, b: Record<string, unknown>) {
   const ids = Array.isArray(b.ids) ? b.ids.map(String).filter(s => /^[0-9a-f-]{36}$/i.test(s)).slice(0, 100) : [];
   if (!ids.length) return { ok: true, urls: {} };
   const j = await rpc('files_svc_paths', { p_token: token, p_ids: ids });
+  if (Date.now() - lastGc > 300000) await gc().catch(() => {});
   const files: { id: string; path: string; name: string }[] = j.files ?? [];
   if (!files.length) return { ok: true, urls: {} };
   const r = await storage('POST', `/object/sign/${BUCKET}`, { expiresIn: URL_TTL, paths: files.map(f => f.path) });

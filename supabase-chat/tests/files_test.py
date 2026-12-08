@@ -130,6 +130,8 @@ check('C tidak bisa membaca pesan ruang', s == 403, j)
 print('== nama file: mention & nama panjang ==')
 r = upload(A, RID, 'catatan @' + NB + ' @semua.pdf', PDF, 'application/pdf')
 check('tanpa caption: nama file dengan @nama/@semua TIDAK jadi mention', r[0] == 'finish' and r[1] == 200 and r[2]['message']['mentions'] == [] and r[2]['message']['text'] == '📎 catatan @' + NB + ' @semua.pdf', r)
+r = upload(A, RID, 'klip.pdf', PDF, 'application/pdf', caption='📎')
+check('caption hanya "📎" tetap disimpan apa adanya', r[0] == 'finish' and r[1] == 200 and r[2]['message']['text'] == '📎', r)
 longname = 'x' * 130 + '.pdf'
 r = upload(A, RID, longname, PDF, 'application/pdf')
 nm = r[2]['message']['file']['name'] if r[1] == 200 else ''
