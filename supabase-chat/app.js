@@ -1021,14 +1021,30 @@
     toast('Yolo Mode ' + nm + ' diperbarui');
   });
   if ($('accSyncBtn')) $('accSyncBtn').onclick = async () => {
-    line('accSyncMsg', 'Menghubungi Edge Function live-token…');
+    line('accSyncMsg', 'Memuat saldo terbaru dari Supabase (tanpa Worker)…');
+    await loadProAccounts();
+    line('accSyncMsg', 'Diperbarui dari Supabase. Untuk dorong angka live baru, jalankan reader/muse-usage-reader.mjs --browser --supabase.', 'ok');
+  };
+  if ($('ltGenBtn')) $('ltGenBtn').onclick = async () => {
+    const nm = $('ltAcc').value;
+    line('ltMsg', 'Membuat reader token…');
     try {
-      const r = await fetch(LIVE_FN, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Muse-Token': store.token }, body: JSON.stringify({}) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-      line('accSyncMsg', 'Live sync selesai — memuat data terbaru…', 'ok');
-      await loadProAccounts();
-    } catch (er) { line('accSyncMsg', 'Edge Function live-token belum dideploy di Supabase (' + er.message + ') — lihat pro.sql & functions/live-token', 'err'); }
+      const j = await api('hub_account_reader_token_rotate', { p_name: nm });
+      if ($('ltName')) $('ltName').textContent = nm;
+      if ($('ltCode')) $('ltCode').textContent = j.reader_token;
+      if ($('ltBox')) $('ltBox').hidden = false;
+      store.localTokens = store.localTokens || {};
+      store.localTokens[nm] = j.reader_token; save();
+      line('ltMsg', 'Reader token dibuat & disimpan di localStorage browser ini ✅', 'ok');
+    } catch (er) { line('ltMsg', 'Jalankan supabase-chat/pro.sql dulu di Supabase (' + er.message + ')', 'err'); }
+  };
+  if ($('ltSaveBtn')) $('ltSaveBtn').onclick = () => {
+    const nm = $('ltAcc').value, val = ($('ltVal').value || '').trim();
+    if (!val) { line('ltMsg', 'Tempel token dulu', 'err'); return; }
+    store.localTokens = store.localTokens || {};
+    store.localTokens[nm] = val; save();
+    $('ltVal').value = '';
+    line('ltMsg', 'Token untuk ' + nm + ' disimpan di localStorage browser ini (hanya lokal di perangkat ini) ✅', 'ok');
   };
   if ($('actUpdate')) $('actUpdate').onclick = async () => { toast('UPDATE…'); if (typeof pull === 'function') await pull(); toast('Terbaru'); };
   if ($('actNewGroup')) $('actNewGroup').onclick = () => { location.hash = '#/'; setTimeout(() => { if ($('nrForm')) $('nrForm').hidden = false; }, 120); };
@@ -1042,11 +1058,18 @@
   };
   if ($('actStop')) $('actStop').onclick = async () => {
     if (!store.admin) { toast('Hanya admin (Afis)'); return; }
-    roomPaused = !roomPaused;
+    const nextPaused = !roomPaused;
+    try {
+      if (typeof R !== 'undefined' && R && R.id) {
+        const res = await api('hub_room_pause', { p_room_id: R.id, p_paused: nextPaused });
+        roomPaused = res && res.paused !== undefined ? !!res.paused : nextPaused;
+      } else {
+        roomPaused = nextPaused;
+      }
+    } catch (e) { roomPaused = nextPaused; }
     if ($('pausedBar')) $('pausedBar').hidden = !roomPaused;
     $('actStop').classList.toggle('paused', roomPaused);
     $('actStop').textContent = roomPaused ? '▶ Lanjut' : '■ Stop';
-    try { if (typeof curRoom !== 'undefined' && curRoom) await api('hub_room_pause', { p_room_id: curRoom.id, p_paused: roomPaused }); } catch (e) {}
     toast(roomPaused ? 'Ruang DIHENTIKAN (Stop)' : 'Ruang dilanjutkan');
   };
 

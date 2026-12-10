@@ -758,7 +758,11 @@ export default {
             const arch = await getJ('archive:' + room.id, null);
             const pool = (arch && arch.length >= all.length) ? arch : all;
             if (fmt === 'csv') {
-              const csvEsc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+              const csvEsc = v => {
+                let s = String(v == null ? '' : v);
+                if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+                return '"' + s.replace(/"/g, '""') + '"';
+              };
               const rows = ['id,ts,from,text,mentions,file_name'];
               for (const m of pool) rows.push([m.id, m.ts, m.from, m.text, (m.mentions || []).join(';'), m.file ? m.file.name : ''].map(csvEsc).join(','));
               return new Response(rows.join('\n'), {
@@ -807,7 +811,7 @@ export default {
           await pushMsg(room, msg);
           // Bel + relay: antrekan bel ke inbox tiap anggota yang disebut,
           // lalu dorong ke webhook relay (jika diatur) tanpa menahan respons.
-          if (mentions.length) {
+          if (mentions.length && !room.paused) {
             const wake = wakeText(who, room, text);
             await Promise.all(mentions.map(async n => {
               const inbox = await getJ('inbox:' + n, []);
@@ -1034,7 +1038,7 @@ export default {
       const admin = await isAdmin();
       if (!who && !admin) return json({ error: 'butuh token/secret' }, 403);
       const b = await body();
-      const nm = String(b.account || who || '').trim();
+      const nm = admin ? String(b.account || who || 'Afis').trim() : String(who || '').trim();
       if (!validName(nm)) return json({ error: 'nama akun tidak valid' }, 400);
       const st = await getJ('muse_stats', {});
       const rec = st[nm] || { ig_accounts_created: 0, active_days: [] };
@@ -1093,18 +1097,15 @@ export default {
     // ============ YOLO MODE ACTIVITY LOG ============
     if (path === '/api/yolo/log') {
       if (M === 'GET') {
-        const who = await whoAmI();
-        if (!who && !(await isAdmin())) return json({ error: 'butuh token/secret' }, 403);
+        if (!(await isAdmin())) return json({ error: 'hanya admin (Afis)' }, 403);
         const log = await getJ('yolo_log', []);
         return json({ ok: true, log });
       }
       if (M === 'POST') {
-        const who = await whoAmI();
-        const admin = await isAdmin();
-        if (!who && !admin) return json({ error: 'butuh token/secret' }, 403);
+        if (!(await isAdmin())) return json({ error: 'hanya admin (Afis)' }, 403);
         if (hitMem(MAX_SENDS, SEND_WINDOW)) return json({ error: 'terlalu banyak permintaan' }, 429);
         const b = await body();
-        const account = String(b.account || who || 'Afis').trim().slice(0, 30);
+        const account = String(b.account || 'Afis').trim().slice(0, 30);
         const actionText = String(b.action || 'auto_approve').trim().slice(0, 60);
         const detail = String(b.detail || '').trim().slice(0, 300);
         if (!detail) return json({ error: 'detail wajib diisi' }, 400);
@@ -1186,7 +1187,6 @@ export default {
           acc[key].online = true;
           acc[key].last_seen = now;
           acc[key].updated_at = now;
-          await recordDailyTokenLog(key, acc[key]);
           return { name: key, ok: true, reachable: true, http_status: r.status, sync_status: 'ok', parsed };
         } catch (e) {
           acc[key].sync_status = 'error';
@@ -1253,6 +1253,23 @@ export default {
         const keys = Object.keys(acc);
         const results = await Promise.all(keys.map(k => syncOneAccount(acc, k, !!b.probe)));
         await putJ('accounts', acc);
+        const okKeys = results.filter(r => r.ok).map(r => r.name);
+        if (okKeys.length) {
+          const day = new Date().toISOString().slice(0, 10);
+          const tlog = await getJ('token_log', {});
+          tlog[day] = tlog[day] || {};
+          for (const k of okKeys) {
+            const rec = acc[k], prev = tlog[day][k] || { updates: 0, first_pct: rec.weekly_pct ?? null };
+            const curPct = rec.weekly_pct ?? prev.weekly_pct ?? null;
+            tlog[day][k] = {
+              weekly_pct: curPct, extra_tokens: rec.extra_tokens ?? prev.extra_tokens ?? null,
+              first_pct: prev.first_pct != null ? prev.first_pct : curPct,
+              delta_pct: (curPct != null && prev.first_pct != null) ? Math.round(Math.max(0, curPct - prev.first_pct) * 10) / 10 : (curPct ?? 0),
+              updates: (prev.updates || 0) + 1, source: rec.source || prev.source || null, updated_at: new Date().toISOString(),
+            };
+          }
+          await putJ('token_log', tlog);
+        }
         return json({ ok: true, results, accounts: pub(acc) });
       }
       if (!sub) { // tambah akun

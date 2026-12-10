@@ -10,3 +10,8 @@ verify_jwt = false
 [functions.files]
 # Dipanggil app dengan token anggota (X-Muse-Token), bukan JWT Supabase Auth.
 verify_jwt = false
+
+[functions.live-token]
+# Opsional (jalur utama tidak butuh Edge Function — pakai reader --supabase).
+# Jika dipakai, verifikasi X-Muse-Token & role admin dilakukan di dalam function.
+verify_jwt = false

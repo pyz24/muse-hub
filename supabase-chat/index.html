@@ -359,7 +359,21 @@
         <button class="btn sm" id="accSyncBtn" type="button">↻ UPDATE Live</button>
       </div>
       <div class="msgline" id="accSyncMsg"></div>
-      <div class="note">IP bersifat <b>read-only</b> (tanpa VPN/proxy). Angka token berasal dari sumber live Edge Function / auto-reader — tidak ada angka placeholder palsu.</div>
+      <div class="note">Berjalan sebagai <b>plain static web</b> (tanpa Cloudflare Worker). Sinkronisasi token live memakai <code>reader/muse-usage-reader.mjs --browser --supabase</code> langsung ke Supabase RPC, atau simpan token/reader per akun di <code>localStorage</code> browser ini. IP bersifat <b>read-only</b> (tanpa VPN/proxy) dan tidak ada angka placeholder palsu.</div>
+    </div>
+    <div class="card" id="localTokCard">
+      <h3>🔑 Token Auto-Reader / LocalStorage (Tanpa Worker)</h3>
+      <p>Buat token auto-reader per akun untuk menjalankan <code>reader/muse-usage-reader.mjs --browser --supabase</code> langsung ke Supabase, atau tempel token akun di <code>localStorage</code> browser ini.</p>
+      <div class="row">
+        <select id="ltAcc" aria-label="Pilih akun"><option>Afis</option><option>Jirayut</option><option>When</option><option>Prabowo</option><option>Depin</option></select>
+        <button class="btn sm" id="ltGenBtn" type="button">Buat Reader Token</button>
+      </div>
+      <div class="row">
+        <input id="ltVal" type="password" placeholder="Tempel reader/API token untuk disimpan di localStorage browser ini">
+        <button class="btn sm ghost" id="ltSaveBtn" type="button">Simpan Lokal</button>
+      </div>
+      <div class="msgline" id="ltMsg"></div>
+      <div class="tokenbox" id="ltBox" hidden><b>Reader Token (<span id="ltName"></span>):</b><code id="ltCode"></code><div class="note">Jalankan di laptop/PC yang login Muse: <code>SUPABASE_URL=... SUPABASE_ANON_KEY=... MUSE_READER_TOKEN=... node reader/muse-usage-reader.mjs --account Nama --browser --supabase</code></div></div>
     </div>
     <div id="accList"></div>
     <div class="card">

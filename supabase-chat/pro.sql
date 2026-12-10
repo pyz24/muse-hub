@@ -306,3 +306,76 @@ grant execute on function public.hub_room_search(text,text,int,text) to anon, au
 grant execute on function public.hub_room_gallery(text,text) to anon, authenticated;
 grant execute on function public.hub_leaderboard(text) to anon, authenticated;
 grant execute on function public.hub_daily_token_log(int,text) to anon, authenticated;
+
+-- 7. LIVE TOKEN TANPA WORKER: reader/muse-usage-reader.mjs --browser --supabase push langsung ke RPC ini!
+create or replace function public.hub_account_reader_token_rotate(p_name text, p_token text default null)
+returns jsonb language plpgsql security definer set search_path = hub, public as $$
+declare
+  m hub.members := hub._auth(p_token);
+  raw_tok text;
+begin
+  if not hub._is_owner(m) then perform hub._fail(403, 'hanya admin (Afis)'); end if;
+  raw_tok := encode(gen_random_bytes(16), 'hex');
+  update hub.accounts set reader_hash = encode(digest(raw_tok, 'sha256'), 'hex') where lower(name) = lower(btrim(p_name));
+  if not found then perform hub._fail(404, 'akun tidak ditemukan'); end if;
+  return jsonb_build_object('ok', true, 'name', btrim(p_name), 'reader_token', raw_tok);
+end $$;
+
+create or replace function public.hub_account_push_usage(
+  p_name text,
+  p_reader_token text,
+  p_plan text default null,
+  p_weekly_pct numeric default null,
+  p_reset_at timestamptz default null,
+  p_extra_tokens bigint default null,
+  p_ip text default null,
+  p_country text default null,
+  p_asn int default null,
+  p_org text default null
+) returns jsonb language plpgsql security definer set search_path = hub, public as $$
+declare
+  acc hub.accounts;
+  is_cf boolean;
+  is_dc boolean;
+begin
+  select * into acc from hub.accounts where lower(name) = lower(btrim(p_name));
+  if not found or acc.reader_hash is null or acc.reader_hash <> encode(digest(coalesce(p_reader_token, ''), 'sha256'), 'hex') then
+    perform hub._fail(403, 'token auto-reader tidak valid');
+  end if;
+  is_cf := (p_asn = 13335) or (coalesce(p_org, '') ~* 'cloudflare');
+  is_dc := is_cf or (p_asn in (16509, 14618, 15169, 396982, 8075, 14061, 24940, 16276, 20473, 63949))
+           or (coalesce(p_org, '') ~* '(cloudflare|amazon|aws|google cloud|microsoft|azure|digitalocean|hetzner|ovh|vultr|linode|akamai|datacenter|hosting)');
+  update hub.accounts set
+    plan = coalesce(p_plan, plan),
+    weekly_pct = coalesce(p_weekly_pct, weekly_pct),
+    reset_at = coalesce(p_reset_at, reset_at),
+    extra_tokens = coalesce(p_extra_tokens, extra_tokens),
+    source = 'reader',
+    sync_status = 'ok',
+    sync_http = 200,
+    sync_error = null,
+    last_checked_at = now(),
+    online = true,
+    last_seen = now(),
+    ip = coalesce(p_ip, ip),
+    country = coalesce(upper(p_country), country),
+    asn = coalesce(p_asn, asn),
+    org = coalesce(p_org, org),
+    is_cloudflare = case when p_ip is not null then is_cf else is_cloudflare end,
+    is_datacenter = case when p_ip is not null then is_dc else is_datacenter end,
+    updated_at = now()
+  where name = acc.name;
+
+  insert into hub.daily_token_log (log_date, account, weekly_pct, extra_tokens, updates, updated_at)
+  values (current_date, acc.name, coalesce(p_weekly_pct, acc.weekly_pct), coalesce(p_extra_tokens, acc.extra_tokens), 1, now())
+  on conflict (log_date, account) do update set
+    weekly_pct = coalesce(excluded.weekly_pct, hub.daily_token_log.weekly_pct),
+    extra_tokens = coalesce(excluded.extra_tokens, hub.daily_token_log.extra_tokens),
+    updates = hub.daily_token_log.updates + 1,
+    updated_at = now();
+
+  return jsonb_build_object('ok', true, 'name', acc.name, 'source', 'reader', 'is_cloudflare', is_cf, 'is_datacenter', is_dc);
+end $$;
+
+grant execute on function public.hub_account_reader_token_rotate(text,text) to anon, authenticated;
+grant execute on function public.hub_account_push_usage(text,text,text,numeric,timestamptz,bigint,text,text,int,text) to anon, authenticated;

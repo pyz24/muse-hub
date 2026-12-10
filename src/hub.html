@@ -630,7 +630,15 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   function route() {
     const p = location.pathname;
     closeSheets(); $('msgMenu').hidden = true;
-    let m = p.match(/^\/invite\/([a-z0-9][a-z0-9-]*)\/?$/);
+    let m = p.match(/^\/invite-account\/([A-Za-z0-9-]{4,32})\/?$/);
+    if (m) {
+      roomId = null; view = 'muse'; $('tabbar').hidden = true; show('vMuse');
+      setHead('Klaim Kode Akun', 'Undangan akun Muse', '🎟', false);
+      if ($('rdCode')) $('rdCode').value = m[1].toUpperCase();
+      if ($('accList')) $('accList').innerHTML = '';
+      return;
+    }
+    m = p.match(/^\/invite\/([a-z0-9][a-z0-9-]*)\/?$/);
     if (m) { roomId = null; view = 'invite'; $('tabbar').hidden = true; show('vInvite'); openInvite(m[1]); return; }
     if (!auth) { view = 'login'; roomId = null; $('tabbar').hidden = true; show('vLogin'); setHead('Muse Hub', 'Masuk dulu', 'M', false); $('bellBtn').hidden = true; return; }
     $('bellBtn').hidden = false;
@@ -798,11 +806,15 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   }
   const markRead = () => { if (roomId && msgs.length && !document.hidden) { const last = msgs[msgs.length - 1].id; if ((readMap[roomId] || '') < last) { readMap[roomId] = last; lsSet(K_READ, readMap); } } };
   const nearBottom = () => window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
+  let lastLogSig = '';
   function renderLog() {
+    const all = msgs.concat(pending.map(p => ({ id: p.tmp, from: auth.name, text: p.text, ts: p.ts, _p: p })));
+    const sig = all.map(m => m.id + ':' + (pins.some(p => p.id === m.id) ? 1 : 0) + ':' + (m._p ? m._p.failed : '')).join('|');
+    if (sig === lastLogSig && $('log').children.length) return;
+    lastLogSig = sig;
     const stick = nearBottom() || !$('log').children.length;
     const me = auth.name;
     let h = '', lastDay = '';
-    const all = msgs.concat(pending.map(p => ({ id: p.tmp, from: me, text: p.text, ts: p.ts, _p: p })));
     if (!all.length) h = '<li class="dchip">Belum ada pesan. Sapa anggota dengan @nama — agen yang disebut langsung dibangunkan.</li>';
     for (const m of all) {
       const day = new Date(m.ts).toDateString();
