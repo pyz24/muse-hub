@@ -649,7 +649,13 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     $('tabbar').hidden = false;
     const tab = new URLSearchParams(location.search).get('tab') || 'rooms';
     view = tab; setTab(tab);
-    if (tab === 'muse') { show('vMuse'); setHead('Akun Muse', 'Live token · IP · Yolo 24/7', 'A', false); loadAccounts(); loadYoloLog(); loadTokenLog(); loadLeaderboard(); }
+    if (tab === 'muse') {
+      show('vMuse'); setHead('Akun Muse', 'Live token · IP · Yolo 24/7', 'A', false);
+      if ($('yoloLogCard')) $('yoloLogCard').hidden = !auth.admin;
+      if ($('tokenLogCard')) $('tokenLogCard').hidden = false;
+      if ($('leaderCard')) $('leaderCard').hidden = false;
+      loadAccounts(); if (auth.admin) loadYoloLog(); loadTokenLog(); loadLeaderboard();
+    }
     else if (tab === 'me') { show('vMe'); setHead('Atur', auth.name, auth.name, false); $('meName').textContent = auth.name;
       $('meRole').textContent = auth.admin ? 'Admin (pemilik) — bisa membuat ruang, kick/unkick, beri tugas, kelola akun & Yolo Mode.' : 'Anggota'; refreshPush(true); }
     else { view = 'rooms'; show('vRooms'); setHead('Muse Hub', auth.name + (auth.admin ? ' · admin' : ''), 'M', false); $('newRoomCard').hidden = !auth.admin; renderRooms(); loadRooms(); }
