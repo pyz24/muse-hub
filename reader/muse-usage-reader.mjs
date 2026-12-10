@@ -112,7 +112,7 @@ async function main() {
     if (!sbUrl || !sbKey || !tok) throw new Error('Set SUPABASE_URL, SUPABASE_ANON_KEY, dan MUSE_READER_TOKEN');
     const r = await fetch(sbUrl + '/rest/v1/rpc/hub_account_push_usage', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', apikey: sbKey, Authorization: 'Bearer ' + sbKey },
+      headers: { 'Content-Type': 'application/json', apikey: sbKey, ...(sbKey.startsWith('eyJ') ? { Authorization: 'Bearer ' + sbKey } : {}) },
       body: JSON.stringify({
         p_name: account, p_reader_token: tok,
         p_plan: usage.plan ?? null, p_weekly_pct: usage.weekly_pct ?? null,

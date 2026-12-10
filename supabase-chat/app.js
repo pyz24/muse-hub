@@ -180,7 +180,10 @@
       : 'Keluar dari perangkat ini? Simpan dulu token kamu (Token saya) — hanya itu cara masuk lagi sebagai ' + store.name + '.')) return;
     await pushDisable().catch(() => {});
     if (prot) { try { await api('hub_logout', {}); } catch (e) {} }
-    clearIdentity(); location.hash = '#/'; route();
+    clearIdentity();
+    if ($('ltBox')) $('ltBox').hidden = true;
+    if ($('ltCode')) $('ltCode').textContent = '';
+    location.hash = '#/'; route();
   };
 
   // ================= DAFTAR RUANG =================
@@ -1000,6 +1003,8 @@
   }
   async function showAccounts() {
     show('vAccounts'); setHead('Akun Muse', 'Live token · IP · Yolo 24/7'); setMenu([{ label: 'Muat ulang', fn: loadProAccounts }, { label: 'Keluar (logout)', fn: logout, danger: true }]);
+    if ($('localTokCard')) $('localTokCard').hidden = !store.admin;
+    if (!store.admin && $('ltBox')) { $('ltBox').hidden = true; if ($('ltCode')) $('ltCode').textContent = ''; }
     renderProAccounts();
     await loadProAccounts();
   }

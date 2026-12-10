@@ -315,8 +315,8 @@ declare
   raw_tok text;
 begin
   if not hub._is_owner(m) then perform hub._fail(403, 'hanya admin (Afis)'); end if;
-  raw_tok := encode(gen_random_bytes(16), 'hex');
-  update hub.accounts set reader_hash = encode(digest(raw_tok, 'sha256'), 'hex') where lower(name) = lower(btrim(p_name));
+  raw_tok := hub._new_token();
+  update hub.accounts set reader_hash = hub._hash(raw_tok) where lower(name) = lower(btrim(p_name));
   if not found then perform hub._fail(404, 'akun tidak ditemukan'); end if;
   return jsonb_build_object('ok', true, 'name', btrim(p_name), 'reader_token', raw_tok);
 end $$;
@@ -339,11 +339,11 @@ declare
   is_dc boolean;
 begin
   select * into acc from hub.accounts where lower(name) = lower(btrim(p_name));
-  if not found or acc.reader_hash is null or acc.reader_hash <> encode(digest(coalesce(p_reader_token, ''), 'sha256'), 'hex') then
+  if not found or acc.reader_hash is null or acc.reader_hash <> hub._hash(coalesce(p_reader_token, '')) then
     perform hub._fail(403, 'token auto-reader tidak valid');
   end if;
-  is_cf := (p_asn = 13335) or (coalesce(p_org, '') ~* 'cloudflare');
-  is_dc := is_cf or (p_asn in (16509, 14618, 15169, 396982, 8075, 14061, 24940, 16276, 20473, 63949))
+  is_cf := coalesce(p_asn = 13335, false) or (coalesce(p_org, '') ~* 'cloudflare');
+  is_dc := is_cf or coalesce(p_asn in (16509, 14618, 15169, 396982, 8075, 14061, 24940, 16276, 20473, 63949), false)
            or (coalesce(p_org, '') ~* '(cloudflare|amazon|aws|google cloud|microsoft|azure|digitalocean|hetzner|ovh|vultr|linode|akamai|datacenter|hosting)');
   update hub.accounts set
     plan = coalesce(p_plan, plan),

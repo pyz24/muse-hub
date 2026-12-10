@@ -1296,6 +1296,7 @@ export default {
       if (act === 'sync') {
         const res = await syncOneAccount(acc, key, !!b.probe);
         await putJ('accounts', acc);
+        if (res.ok) await recordDailyTokenLog(key, acc[key]);
         return json({ ...res, account: pub({ [key]: acc[key] })[0] });
       }
       if (act === 'yolo') {

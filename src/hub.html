@@ -635,7 +635,8 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
       roomId = null; view = 'muse'; $('tabbar').hidden = true; show('vMuse');
       setHead('Klaim Kode Akun', 'Undangan akun Muse', '🎟', false);
       if ($('rdCode')) $('rdCode').value = m[1].toUpperCase();
-      if ($('accList')) $('accList').innerHTML = '';
+      for (const id of ['accList', 'yoloLogList', 'tokenLogList', 'leaderList']) if ($(id)) $(id).innerHTML = '';
+      for (const id of ['yoloLogCard', 'tokenLogCard', 'leaderCard', 'accInviteCard', 'accAdd']) if ($(id)) $(id).hidden = true;
       return;
     }
     m = p.match(/^\/invite\/([a-z0-9][a-z0-9-]*)\/?$/);
