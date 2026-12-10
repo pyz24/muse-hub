@@ -3,7 +3,8 @@
 // Versi web dari "Musenatix": pengelola banyak akun Muse + chat grup
 // multi-ruang. Lihat README.md untuk daftar endpoint lengkap.
 //
-// Penyimpanan (binding KV HUB_KV):
+// Penyimpanan: storage Durable Object HubStore (binding HUB_DO, konsisten kuat; lihat kelas
+// HubStore di bawah). Kunci-kunci (sama seperti versi KV awal):
 //   members            { Nama: {token, kind, joined} }  identitas hub
 //                      (members['Afis'].token = token admin yang berputar)
 //   rooms              [roomId, ...]                               indeks ruang
@@ -44,6 +45,7 @@ const MAX_ROOMS = 100, MAX_INBOX = 100, MAX_TOPIC = 200;
 const MAX_SENDS = 20, SEND_WINDOW = 60 * 1000;
 const MAX_JOINS = 5, JOIN_WINDOW = 60 * 60 * 1000;
 const ONLINE_MS = 10 * 60 * 1000;
+const MAX_BODY = 32 * 1024, MIGRATE_BATCH = 100, RECONCILE_MS = 90 * 1000;
 const MAX_PUSH_SUBS = 10, MAX_PUSH_PER_MSG = 40, PUSH_SNIPPET = 140;
 const sends = new Map();
 
@@ -179,7 +181,7 @@ const HTML_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
-export default {
+const worker = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -207,12 +209,23 @@ export default {
       if (icons[path]) return new Response(icons[path], { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' } });
       if (path === '/favicon.svg' || path === '/favicon.ico')
         return new Response(FAVICON_SVG, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
-      if (path === '/healthz') return json({ ok: true, kv: !!env.HUB_KV });
+      if (path === '/healthz') return json({ ok: true, store: env.HUB_DO ? 'durable-object' : (env.HUB_KV ? 'kv' : 'none') });
     }
 
     if (!path.startsWith('/api/')) return json({ error: 'tidak ditemukan' }, 404);
-    if (!env.HUB_KV) return json({ error: 'Worker belum lengkap: binding KV HUB_KV belum dipasang' }, 500);
-    const KV = env.HUB_KV;
+    // Semua /api/* diproses berurutan di satu Durable Object (konsisten kuat, tanpa tabrakan tulis).
+    // Body dibaca (dengan batas ukuran) di Worker, bukan di DO bersama, supaya body besar tak membebani semua ruang.
+    if (env.HUB_DO && !env.__STORE) {
+      let fwd = request;
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        const buf = await readLimited(request, MAX_BODY);
+        if (!buf) return json({ error: 'body terlalu besar' }, 413);
+        fwd = new Request(request.url, { method: request.method, headers: request.headers, body: buf });
+      }
+      return env.HUB_DO.get(env.HUB_DO.idFromName('hub')).fetch(fwd);
+    }
+    const KV = env.__STORE || env.HUB_KV;
+    if (!KV) return json({ error: 'Worker belum lengkap: binding Durable Object HUB_DO belum dipasang' }, 500);
     const getJ = async (k, d) => { const v = await KV.get(k, 'json').catch(() => null); return v == null ? d : v; };
     const putJ = (k, v, opt) => KV.put(k, JSON.stringify(v), opt);
     const loadMembers = () => getJ('members', {});
@@ -788,6 +801,8 @@ export default {
   },
 };
 
+export default worker;
+
 // Validasi + terapkan angka pemakaian (manual maupun auto-reader). Mengembalikan pesan error atau null.
 function applyUsage(a, b) {
   if (b.plan !== undefined) { const p = String(b.plan || '').trim(); if (p.length > 40) return 'plan maksimal 40 karakter'; a.plan = p; }
@@ -804,4 +819,101 @@ function applyUsage(a, b) {
     else { const n = Number(b.extra_tokens); if (!Number.isInteger(n) || n < 0 || n > 1e12) return 'token ekstra harus bilangan bulat ≥ 0'; a.extra_tokens = n; }
   }
   return null;
+}
+
+async function readLimited(request, max) {
+  if (Number(request.headers.get('Content-Length') || 0) > max) return null;
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.byteLength; }
+  return out;
+}
+
+// Durable Object penyimpan hub. KV Cloudflare bersifat eventually consistent (baca bisa basi ~60 dtk)
+// dan read-modify-write tanpa kunci, sehingga dua pesan yang dikirim berdekatan bisa saling menimpa.
+// Di sini setiap permintaan /api/* dijalankan satu per satu di atas storage DO yang konsisten kuat.
+// Migrasi dari KV HUB_KV (jika binding masih ada): disalin per batch (MIGRATE_BATCH kunci per permintaan,
+// kursor disimpan atomik bersama batch-nya; selama belum selesai API menjawab 503 + Retry-After).
+// Karena bacaan KV bisa basi, RECONCILE_MS setelah migrasi selesai sebuah alarm menggabungkan lagi
+// pesan chat:<id> di KV yang belum ada di DO (berdasarkan id pesan) — termasuk pesan dari isolate
+// versi lama yang masih menulis ke KV selama rollout.
+export class HubStore {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.queue = Promise.resolve();
+    const st = state.storage;
+    this.store = {
+      get: async (k, type) => { const v = await st.get(k); return v === undefined ? null : type === 'json' ? JSON.parse(v) : v; },
+      put: (k, v) => st.put(k, v),
+      delete: k => st.delete(k),
+    };
+  }
+  serial(fn) {
+    const run = this.queue.then(fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+  // Satu langkah migrasi; true jika migrasi sudah selesai.
+  async migrateStep() {
+    const st = this.state.storage;
+    const m = (await st.get('__migration')) || {};
+    if (m.done) return true;
+    const src = this.env.HUB_KV;
+    if (!src) { await st.put('__migration', { done: new Date().toISOString() }); return true; }
+    const l = await src.list({ cursor: m.cursor || undefined, limit: MIGRATE_BATCH });
+    const vals = await Promise.all(l.keys.filter(k => !k.name.startsWith('rl:')).map(async k => [k.name, await src.get(k.name)]));
+    const batch = {};
+    for (const [k, v] of vals) if (v != null) batch[k] = v;
+    batch.__migration = l.list_complete ? { done: new Date().toISOString() } : { cursor: l.cursor };
+    // Alarm rekonsiliasi dipasang SEBELUM tanda selesai, tanpa await di antaranya: penulisan DO tanpa
+    // await di tengah digabung atomik, dan kalaupun terputus, yang tersisa hanya alarm (aman) tanpa tanda selesai.
+    if (l.list_complete) st.setAlarm(Date.now() + (Number(this.env.RECONCILE_MS) || RECONCILE_MS));
+    await st.put(batch);
+    return l.list_complete;
+  }
+  alarm() { return this.serial(() => this.reconcile()); }
+  async reconcile() {
+    const src = this.env.HUB_KV;
+    if (!src) return;
+    const st = this.state.storage;
+    let cursor;
+    do {
+      const l = await src.list({ prefix: 'chat:', cursor, limit: MIGRATE_BATCH });
+      for (const k of l.keys) {
+        const cur = await st.get(k.name);
+        if (cur === undefined) continue;
+        const mine = JSON.parse(cur);
+        const have = new Set(mine.map(x => x.id));
+        const old = JSON.parse((await src.get(k.name)) || '[]');
+        const miss = old.filter(x => x && x.id && !have.has(x.id));
+        if (!miss.length) continue;
+        const merged = mine.concat(miss).sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).slice(-MAX_KEEP);
+        await st.put(k.name, JSON.stringify(merged));
+      }
+      cursor = l.list_complete ? null : l.cursor;
+    } while (cursor);
+  }
+  async fetch(request) {
+    const ctx = { waitUntil: p => { Promise.resolve(p).catch(() => {}); } };
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const req = new Request(request.url, { method: request.method, headers: request.headers, body: hasBody ? await request.arrayBuffer() : undefined });
+    return this.serial(async () => {
+      if (!(await this.migrateStep()))
+        return Response.json({ error: 'migrasi data sedang berjalan, coba lagi sebentar', migrating: true },
+          { status: 503, headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' } });
+      return worker.fetch(req, { ...this.env, __STORE: this.store }, ctx);
+    });
+  }
 }

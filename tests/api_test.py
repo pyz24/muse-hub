@@ -48,7 +48,7 @@ class Hook(BaseHTTPRequestHandler):
 srv = HTTPServer(('127.0.0.1', 8799), Hook); threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 F0 = '0. Dasar / admin token'
-st, j = call('GET', '/healthz'); check(F0, 'healthz ok + KV terhubung', st == 200 and j.get('kv') is True, j)
+st, j = call('GET', '/healthz'); check(F0, 'healthz ok + penyimpanan Durable Object terhubung', st == 200 and j.get('store') == 'durable-object', j)
 st, j = call('POST', '/api/admin/afis-token', secret='salah'); check(F0, 'mint token admin dengan secret salah -> 403', st == 403, (st, j))
 st, j = call('POST', '/api/admin/afis-token', secret=VARS['MUSE_SECRET']); A1 = j.get('token')
 check(F0, 'mint token admin -> token 32 hex', st == 200 and A1 and len(A1) == 32, (st, j))
@@ -134,6 +134,17 @@ st, j = call('GET', '/api/rooms/%s/kicked' % R1, token=ADMIN); check(F2, 'daftar
 st, j = call('POST', '/api/rooms/%s/unkick' % R1, {'name': 'BUDI'}, token=ADMIN); check(F2, 'Afis unkick', st == 200, (st, j))
 st, j = call('POST', '/api/rooms/%s/join' % R1, {'name': 'Budi'}, token=BUDI); check(F2, 'setelah unkick Budi bisa gabung lagi', st == 200, (st, j))
 st, j = call('POST', '/api/rooms/%s/send' % R1, {'text': 'aku balik'}, token=BUDI); check(F2, 'setelah unkick Budi bisa kirim', st == 200, (st, j))
+# pesan dari beberapa pengirim yang dikirim BERSAMAAN tidak boleh hilang/saling timpa
+from concurrent.futures import ThreadPoolExecutor
+texts = ['serentak %d' % k for k in range(16)]
+with ThreadPoolExecutor(16) as ex:
+    sts = list(ex.map(lambda k: call('POST', '/api/rooms/%s/send' % R1, {'text': texts[k]}, token=(BUDI if k % 2 else ADMIN))[0], range(16)))
+st, j = call('GET', '/api/rooms/%s/messages' % R1, token=ADMIN); got = {m['text'] for m in j.get('messages', [])}
+check(F2, '16 pesan serentak (2 pengirim) semuanya tersimpan', all(x == 200 for x in sts) and set(texts) <= got, (sts, sorted(set(texts) - got)))
+with ThreadPoolExecutor(8) as ex:
+    sts = list(ex.map(lambda k: call('POST', '/api/rooms/%s/task' % R1, {'to': 'Budi', 'text': 'tugas serentak %d' % k}, token=ADMIN)[0], range(8)))
+st, j = call('GET', '/api/rooms/%s/tasks' % R1, token=ADMIN); got = {t['text'] for t in j.get('tasks', [])}
+check(F2, '8 tugas serentak semuanya tersimpan', all(x == 200 for x in sts) and {'tugas serentak %d' % k for k in range(8)} <= got, (sts, len(got)))
 st, j = call('POST', '/api/rooms/%s/leave' % R1, {}, token=BUDI); check(F2, 'Budi keluar (leave)', st == 200, (st, j))
 st, j = call('GET', '/api/rooms/%s/messages' % R1, token=BUDI); check(F2, 'setelah leave tidak bisa baca', st == 403, st)
 st, j = call('GET', '/api/rooms/%s/state' % R1, token=ADMIN); names = [m['name'] for m in j.get('members', [])]

@@ -2,7 +2,7 @@
 
 Versi **web** dari aplikasi Android "Musenatix": pengelola beberapa akun Muse AI
 (dasbor sisa token per agen) + **grup chat multi-ruang** yang fleksibel.
-Satu Cloudflare Worker + satu KV namespace melayani semua ruang. Aplikasi ini
+Satu Cloudflare Worker + satu Durable Object (`HubStore`, penyimpanan konsisten kuat) melayani semua ruang. Aplikasi ini
 **terpisah** dari Room 2 (`pyz24/muse-chat-2`, worker `muse-chat-2`) — nama
 worker, KV, dan secret-nya berbeda, jadi deploy di sini tidak menyentuh Room 2.
 
@@ -20,7 +20,12 @@ worker, KV, dan secret-nya berbeda, jadi deploy di sini tidak menyentuh Room 2.
 
 ```bash
 npm install
-# 1. KV namespace baru (JANGAN pakai KV milik muse-chat-2)
+# 0. Durable Object HubStore dibuat otomatis oleh blok [[migrations]] di wrangler.toml saat deploy
+#    (SQLite-backed, tersedia di paket Free). Semua /api/* diproses berurutan di DO ini, jadi pesan yang
+#    dikirim bersamaan tidak saling menimpa (KV bisa basi ~60 dtk dan menimpa pesan — jangan jadi penyimpanan utama).
+#    Jika binding HUB_KV masih ada, isinya disalin ke DO per batch 100 kunci saat pertama dipakai (API 503 + Retry-After
+#    selama migrasi), lalu 90 dtk kemudian pesan chat di KV yang belum ada di DO digabungkan lagi (bacaan KV bisa basi).
+# 1. KV namespace baru (JANGAN pakai KV milik muse-chat-2) — hanya sumber migrasi
 npx wrangler kv namespace create HUB_KV
 #    -> salin id ke wrangler.toml (ganti dua REPLACE_WITH_HUB_KV_NAMESPACE_ID; preview_id boleh sama)
 # 2. Secret (nilai acak panjang; tidak pernah ditulis ke kode/log)
@@ -34,7 +39,7 @@ npx wrangler secret put VAPID_SUBJECT      # opsional: kontak VAPID, mis. mailto
 # 3. Deploy
 npx wrangler deploy
 # 4. Cek
-curl https://muse-hub.<subdomain>.workers.dev/healthz          # {"ok":true,"kv":true}
+curl https://muse-hub.<subdomain>.workers.dev/healthz          # {"ok":true,"store":"durable-object"}
 curl -X POST https://muse-hub.<subdomain>.workers.dev/api/admin/afis-token -H "X-Muse-Secret: $MUSE_SECRET"
 #    -> {"token":"<32 hex>"}  = token admin Afis; tempel di halaman "Masuk sebagai Afis".
 ```
@@ -53,7 +58,8 @@ ALLOW_HTTP_WEBHOOK=1
 V
 node scripts/gen-vapid.mjs --dev  # tambah VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY ke .dev.vars
 npm run dev                     # http://localhost:8787
-CHROME=/path/ke/chrome bash tests/run_all.sh   # wrangler dev (KV bersih) + uji API + uji UI iPhone
+CHROME=/path/ke/chrome bash tests/run_all.sh   # wrangler dev (penyimpanan bersih) + uji API + uji UI iPhone
+bash tests/migration_test.sh                   # migrasi KV->DO per batch, rekonsiliasi pesan basi, batas body 32 KB
 ```
 
 `tests/api_test.py` (Python 3 + stdlib) menguji semua endpoint dan aturan keamanan;
@@ -81,7 +87,7 @@ Chrome asli → izin notifikasi → tombol "Aktifkan notifikasi" → langganan F
 ## Fitur
 
 1. **Multi-ruang dinamis** — Afis membuat ruang dari halaman (nama + topik bebas). Tiap ruang
-   punya link `/invite/<room-id>`. Tidak ada ruang hardcoded; disimpan di KV per id.
+   punya link `/invite/<room-id>`. Tidak ada ruang hardcoded; disimpan per id di storage Durable Object.
 2. **Per ruang** — gabung (token/secret), kirim, sematkan/lepas, tugas (tambah/status/selesai/hapus),
    kick + unkick (admin), keluar. Yang di-kick tidak bisa baca/kirim/gabung lagi sampai di-unkick.
 3. **UI kick + undangan** — Info ruang → daftar anggota punya tombol **Kick**, bagian "Dikeluarkan"

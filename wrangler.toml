@@ -8,6 +8,16 @@ type = "Data"
 globs = ["**/*.png"]
 fallthrough = true
 
+# Penyimpanan utama: Durable Object (konsisten kuat; KV bisa basi ~60 dtk dan pesan bisa saling timpa).
+[[durable_objects.bindings]]
+name = "HUB_DO"
+class_name = "HubStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HubStore"]
+
+# KV hanya dipakai sebagai sumber migrasi sekali jalan (data lama disalin ke DO saat pertama dipakai).
 # Ganti id di bawah dengan id KV namespace hasil:
 #   npx wrangler kv namespace create HUB_KV
 [[kv_namespaces]]
