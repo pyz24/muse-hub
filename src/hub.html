@@ -6,7 +6,7 @@
 <title>Muse Hub</title>
 <meta name="description" content="Muse Hub — pengelola akun Muse + chat grup multi-ruang Afis.">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#111b21">
+<meta name="theme-color" content="#06090f">
 <meta name="color-scheme" content="dark">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -23,17 +23,18 @@
 if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(function () {}); });
 </script>
 <style>
-  /* Gaya mengikuti Chat Grup Muse 2 (pola WA, tema gelap). */
+  /* Muse Hub Pro — Dark Black + Blue + Green (Mobile-First iPhone) */
   :root {
-    --wa: #00a884; --wa-d: #00a884; --accent: #25d366;
-    --bg: #0b141a; --ink: #e9edef; --mute: #8696a0; --meta: #8696a0;
-    --own: #005c4b; --other: #202c33; --card: #111b21; --line: #222d34;
-    --comp: #111b21; --input: #202c33; --sel: #202c33; --head: #202c33; --danger: #f15c6d; --link: #53bdeb;
+    --wa: #2563eb; --wa-d: #2563eb; --accent: #22c55e; --blue: #38bdf8;
+    --bg: #06090f; --ink: #f1f5f9; --mute: #94a3b8; --meta: #64748b;
+    --own: #14325c; --other: #111827; --card: #0d131f; --line: #1e293b;
+    --comp: #0a0f1a; --input: #131c2e; --sel: #162033; --head: #0b1120; --danger: #ef4444; --warn: #f59e0b; --link: #38bdf8;
+    --head-h: 58px;
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; background: var(--bg); }
-  body { font-family: var(--sans); color: var(--ink); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  html { background: var(--bg); }
+  body { font-family: var(--sans); color: var(--ink); background: var(--bg); font-size: 15.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
     overflow-x: hidden; display: flex; flex-direction: column; min-height: 100dvh; }
   [hidden] { display: none !important; }
   a { color: var(--link); }
@@ -114,8 +115,56 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   .empty { padding: 40px 0; text-align: center; color: var(--mute); }
 
   /* Chat */
-  .pinbar { position: sticky; top: 0; z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
+  .pinbar { position: sticky; top: var(--head-h); z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
     align-items: center; padding: 8px 12px; font-size: 13.5px; cursor: pointer; }
+  /* Pro room action bar (Laporan / UPDATE / + Grup / Stop / Papan Kerja) */
+  .actbar { position: sticky; top: var(--head-h); z-index: 35; background: rgba(11,17,32,.96); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line); display: flex; gap: 6px; padding: 7px 10px; overflow-x: auto; align-items: center; }
+  .actbar button { flex: none; font-size: 12.5px; font-weight: 700; padding: 6px 11px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--sel); color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .actbar button.primary { background: var(--wa); border-color: #3b82f6; color: #fff; }
+  .actbar button.green { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.4); color: #4ade80; }
+  .actbar button.stop { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.45); color: #f87171; }
+  .actbar button.stop.paused { background: #dc2626; border-color: #ef4444; color: #fff; }
+  .pbadge { background: var(--warn); color: #111; font-size: 10.5px; font-weight: 800; border-radius: 999px; padding: 1px 6px; }
+  .pausedbar { background: rgba(239,68,68,.18); border-bottom: 1px solid rgba(239,68,68,.4); color: #fca5a5; font-size: 13px; text-align: center; padding: 7px 12px; font-weight: 600; }
+  /* Media attachments (inline video/image + download) */
+  .media-box { margin: 6px 0 4px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #000; }
+  .media-box img, .media-box video { display: block; width: 100%; max-height: 280px; object-fit: contain; background: #000; }
+  .file-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: rgba(15,23,42,.85); font-size: 12.5px; }
+  .file-row .fn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .file-row a.dl { color: var(--blue); font-weight: 700; text-decoration: none; flex: none; padding: 3px 8px; border-radius: 7px; border: 1px solid rgba(56,189,248,.35); }
+  .at { color: var(--blue); background: rgba(56,189,248,.14); padding: 0 4px; border-radius: 5px; font-weight: 700; }
+  /* Pro account badges, status pills, IP/datacenter warning, Yolo toggle */
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--sel); color: var(--ink); }
+  .pill.on { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.4); color: #4ade80; }
+  .pill.off { background: rgba(148,163,184,.1); border-color: var(--line); color: var(--mute); }
+  .pill.live { background: rgba(37,99,235,.2); border-color: rgba(56,189,248,.45); color: #7dd3fc; }
+  .pill.warn { background: rgba(245,158,11,.18); border-color: rgba(245,158,11,.5); color: #fbbf24; }
+  .pill.bad { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.5); color: #fca5a5; }
+  .yolo-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--sel); border: 1px solid var(--line); }
+  .yolo-row .yl { font-size: 13px; }
+  .yolo-row .yl b { display: block; color: var(--ink); }
+  .yolo-row .yl small { color: var(--mute); font-size: 11.5px; }
+  .switch { position: relative; width: 44px; height: 26px; border-radius: 999px; border: 1px solid var(--line); background: #1e293b; cursor: pointer; flex: none; transition: background .18s; }
+  .switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #94a3b8; transition: transform .18s, background .18s; }
+  .switch.on { background: #16a34a; border-color: #22c55e; }
+  .switch.on::after { transform: translateX(18px); background: #fff; }
+  .ylog-item { border-bottom: 1px solid var(--line); padding: 8px 0; font-size: 13px; }
+  .ylog-item:last-child { border-bottom: 0; }
+  .ylog-item small { color: var(--mute); display: block; font-size: 11.5px; }
+  /* Work board tabs & badges */
+  .btabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 8px; }
+  .btabs button { font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--sel); color: var(--mute); cursor: pointer; }
+  .btabs button.on { background: var(--wa); border-color: #3b82f6; color: #fff; }
+  .wcols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+  .wcol-stat { background: var(--sel); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; text-align: center; }
+  .wcol-stat b { display: block; font-size: 17px; }
+  .wcol-stat small { font-size: 11px; color: var(--mute); }
+  .dec-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 800; background: rgba(245,158,11,.2); color: #fbbf24; border: 1px solid rgba(245,158,11,.45); border-radius: 999px; padding: 2px 8px; margin-left: 6px; }
+  .auto-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; background: rgba(34,197,94,.16); color: #4ade80; border: 1px solid rgba(34,197,94,.4); border-radius: 999px; padding: 2px 8px; margin-left: 6px; }
+  .board-tag { display: inline-block; font-size: 11px; font-weight: 700; background: rgba(37,99,235,.2); color: #93c5fd; border-radius: 6px; padding: 1px 6px; margin-right: 6px; }
   .pinbar .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chatwrap { flex: 1; padding: 10px 10px 8px; background-image: radial-gradient(rgba(255,255,255,.05) 1px, transparent 1.4px); background-size: 18px 18px; }
   #log { list-style: none; display: flex; flex-direction: column; gap: 2px; max-width: 860px; margin: 0 auto; }
@@ -296,12 +345,24 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
 
   <!-- RUANG CHAT -->
   <section id="vRoom" hidden style="flex:1;display:flex;flex-direction:column">
+    <div class="actbar" id="roomActBar">
+      <button type="button" id="actReport">📊 Laporan</button>
+      <button type="button" id="actUpdate" class="primary">↻ UPDATE</button>
+      <button type="button" id="actBoards" class="green">📋 Papan Kerja <span class="pbadge" id="decBadge" hidden>0</span></button>
+      <button type="button" id="actGallery">🖼 Galeri</button>
+      <button type="button" id="actSearch">🔍 Cari</button>
+      <button type="button" id="actNewGroup">+ Grup</button>
+      <button type="button" id="actStop" class="stop">■ Stop</button>
+    </div>
+    <div class="pausedbar" id="pausedBar" hidden>⏸ Ruang DIHENTIKAN (Stop aktif) — auto-approve &amp; agen dijeda.</div>
     <div class="pinbar" id="pinBar" hidden><span>📌</span><span class="pt" id="pinText"></span><span class="mute" id="pinCount"></span></div>
     <div class="kickedbar" id="kickedBar" hidden>Kamu dikeluarkan dari ruang ini — minta Afis membatalkan kick.</div>
     <div class="chatwrap"><ol id="log" aria-live="polite" aria-label="Pesan"></ol></div>
     <form class="composer-f" id="sendForm" autocomplete="off">
       <div class="sendinfo"><span id="sendAs"></span><span id="pollInfo"></span></div>
       <div class="composer">
+        <button class="atbtn" id="fileBtn" type="button" aria-label="Lampirkan video/file" title="Kirim video/gambar/file">📎</button>
+        <input id="fileInput" type="file" accept="image/*,video/mp4,video/webm,video/quicktime,application/pdf,application/zip" hidden>
         <button class="atbtn" id="atBtn" type="button" aria-label="Sebut seseorang">@</button>
         <textarea id="text" rows="1" maxlength="2000" placeholder="Tulis pesan… (@nama untuk memanggil)" aria-label="Pesan"></textarea>
         <button id="sendBtn" type="submit" aria-label="Kirim">➤</button>
@@ -313,10 +374,60 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   <!-- AKUN MUSE -->
   <section id="vMuse" class="page" hidden>
     <div class="card">
-      <h2>Akun Muse</h2>
-      <p>Sisa token per akun. Angka diisi <b>manual</b> oleh Afis (atau dikirim auto-reader lokal per akun). Worker ini tidak login ke Muse, jadi tidak membaca angka sendiri.</p>
+      <div class="row" style="margin-top:0;flex-wrap:wrap">
+        <div style="flex:1;min-width:160px">
+          <h2>Akun Muse</h2>
+          <p id="accReadySub">Memuat kesiapan akun…</p>
+        </div>
+        <button class="btn sm" id="syncAllBtn" type="button">↻ UPDATE Live</button>
+        <button class="btn sm ghost" id="netCheckBtn" type="button">🌐 Cek IP</button>
+      </div>
+      <div class="msgline" id="syncAllMsg"></div>
+      <div class="note">Status IP bersifat <b>read-only</b> (tanpa VPN/proxy). Angka token hanya muncul dari sumber live / auto-reader / input resmi — tidak ada angka placeholder palsu.</div>
     </div>
     <div id="accList"></div>
+    <div class="card" id="yoloLogCard">
+      <div class="row" style="margin-top:0">
+        <h3 style="flex:1;margin:0">⚡ Log Aktivitas Yolo Mode (24/7)</h3>
+        <button class="btn sm ghost" id="yoloLogRefresh" type="button">Muat ulang</button>
+      </div>
+      <div id="yoloLogList" style="margin-top:8px"><p class="mute" style="font-size:13px">Belum ada aktivitas auto-approve.</p></div>
+    </div>
+    <div class="card" id="tokenLogCard">
+      <div class="row" style="margin-top:0">
+        <h3 style="flex:1;margin:0">📈 Log Token Harian</h3>
+        <button class="btn sm ghost" id="tokenLogRefresh" type="button">Muat ulang</button>
+      </div>
+      <div id="tokenLogList" style="margin-top:8px"><p class="mute" style="font-size:13px">Belum ada catatan pemakaian harian.</p></div>
+    </div>
+    <div class="card" id="leaderCard">
+      <div class="row" style="margin-top:0">
+        <h3 style="flex:1;margin:0">🏆 Statistik &amp; Leaderboard Muse</h3>
+        <button class="btn sm ghost" id="leaderRefresh" type="button">Muat ulang</button>
+      </div>
+      <div id="leaderList" style="margin-top:8px"><p class="mute" style="font-size:13px">Memuat peringkat…</p></div>
+    </div>
+    <div class="card" id="accInviteCard" hidden>
+      <h3>🎟 Undang Akun dengan Kode</h3>
+      <p>Buat kode/link undangan untuk menambahkan akun Muse lain tanpa input manual.</p>
+      <div class="row"><input id="accInvNote" maxlength="100" placeholder="Catatan (opsional), mis. Akun Slot 1"><button class="btn sm" id="accInvCreate" type="button">Buat Kode</button></div>
+      <div class="tokenbox" id="accInvBox" hidden>
+        <b>Kode Undangan:</b> <code id="accInvCode"></code>
+        <div class="note" id="accInvUrl"></div>
+        <button class="btn sm" id="accInvCopy" type="button">Salin Link</button>
+      </div>
+    </div>
+    <div class="card" id="accRedeemCard">
+      <h3>🔑 Klaim Kode Undangan Akun</h3>
+      <div class="stack">
+        <input id="rdCode" maxlength="32" placeholder="Kode undangan, mis. MH-XXXX-YYYY">
+        <input id="rdName" maxlength="30" placeholder="Nama akun Muse baru">
+        <input id="rdPlan" maxlength="40" placeholder="Plan (opsional), mis. Pro">
+        <button class="btn" id="rdBtn" type="button">Tambahkan Akun</button>
+      </div>
+      <div class="msgline" id="rdMsg"></div>
+      <div class="tokenbox" id="rdTokBox" hidden><b>Reader Token Akun Baru:</b><code id="rdTokVal"></code></div>
+    </div>
     <div class="card" id="accAdd" hidden>
       <h3>Tambah akun</h3>
       <div class="row"><input id="accNewName" maxlength="30" placeholder="Nama akun" aria-label="Nama akun baru"><button class="btn" id="accNewBtn" type="button">Tambah</button></div>
@@ -348,9 +459,9 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
 </main>
 
 <nav class="tabbar" id="tabbar" hidden>
-  <button type="button" data-tab="rooms" id="tabRooms"><span class="ic">💬</span>Ruang<span class="dot" id="roomsDot" hidden></span></button>
-  <button type="button" data-tab="muse" id="tabMuse"><span class="ic">📊</span>Muse</button>
-  <button type="button" data-tab="me" id="tabMe"><span class="ic">👤</span>Saya</button>
+  <button type="button" data-tab="rooms" id="tabRooms"><span class="ic">💬</span>Grup<span class="dot" id="roomsDot" hidden></span></button>
+  <button type="button" data-tab="muse" id="tabMuse"><span class="ic">⚡</span>Akun</button>
+  <button type="button" data-tab="me" id="tabMe"><span class="ic">⚙️</span>Atur</button>
 </nav>
 
 <!-- Sheet: info ruang -->
@@ -373,17 +484,63 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   <div class="msgline" id="infoMsg"></div>
 </div></div>
 
-<!-- Sheet: tugas -->
+<!-- Sheet: Papan Kerja (Work Board) -->
 <div class="sheet" id="taskSheet" hidden><div class="sheet-card">
   <button class="sheet-x" data-close="taskSheet" type="button" aria-label="Tutup">✕</button>
-  <h2>Tugas ruang</h2>
+  <h2>Papan Kerja</h2>
+  <div class="wcols" id="taskStats">
+    <div class="wcol-stat"><b id="stQueued">0</b><small>Antre</small></div>
+    <div class="wcol-stat"><b id="stRunning" style="color:var(--blue)">0</b><small>Jalan</small></div>
+    <div class="wcol-stat"><b id="stDone" style="color:var(--accent)">0</b><small>Selesai</small></div>
+  </div>
+  <div class="btabs" id="boardTabs">
+    <button type="button" class="on" data-board="all">Semua</button>
+    <button type="button" data-board="stok-konten">Stok Konten</button>
+    <button type="button" data-board="microstock">Microstock</button>
+    <button type="button" data-board="umum">Umum</button>
+  </div>
   <div id="taskForm" class="stack" hidden>
-    <select id="taskTo" aria-label="Untuk"></select>
+    <div class="row" style="margin-top:0">
+      <select id="taskTo" aria-label="Untuk"></select>
+      <select id="taskBoard" aria-label="Papan">
+        <option value="stok-konten">Stok Konten</option>
+        <option value="microstock">Microstock</option>
+        <option value="umum" selected>Umum</option>
+      </select>
+    </div>
     <input id="taskText" maxlength="500" placeholder="Isi tugas" aria-label="Isi tugas">
+    <div class="row" style="margin-top:0">
+      <label style="flex:1;font-size:11.5px;color:var(--mute)">Deadline<input id="taskDue" type="datetime-local" aria-label="Deadline"></label>
+      <label style="flex:1;font-size:11.5px;color:var(--mute)">Pengingat<input id="taskRemind" type="datetime-local" aria-label="Pengingat"></label>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute)"><input id="taskDecision" type="checkbox" style="width:auto"> Tandai <b>Butuh Keputusan</b> (auto-approve bila Yolo Mode akun aktif)</label>
     <button class="btn" id="taskAdd" type="button">Beri tugas</button>
   </div>
   <div class="msgline" id="taskMsg"></div>
   <div id="taskList"></div>
+</div></div>
+
+<!-- Sheet: Arsip & Pencarian Chat -->
+<div class="sheet" id="searchSheet" hidden><div class="sheet-card">
+  <button class="sheet-x" data-close="searchSheet" type="button" aria-label="Tutup">✕</button>
+  <h2>🔍 Cari &amp; Ekspor Arsip</h2>
+  <div class="row"><input id="searchIn" placeholder="Kata kunci pesan atau nama file…"><button class="btn sm" id="searchBtn" type="button">Cari</button></div>
+  <div class="row"><button class="btn sm ghost" id="expJsonBtn" type="button">⬇ Ekspor JSON</button><button class="btn sm ghost" id="expCsvBtn" type="button">⬇ Ekspor CSV</button></div>
+  <div class="msgline" id="searchMsg"></div>
+  <div id="searchList"></div>
+</div></div>
+
+<!-- Sheet: Galeri Karya -->
+<div class="sheet" id="gallerySheet" hidden><div class="sheet-card">
+  <button class="sheet-x" data-close="gallerySheet" type="button" aria-label="Tutup">✕</button>
+  <h2>🖼 Galeri Karya Ruang</h2>
+  <div class="btabs" id="galTabs">
+    <button type="button" class="on" data-g="all">Semua</button>
+    <button type="button" data-g="video">Video</button>
+    <button type="button" data-g="image">Foto</button>
+    <button type="button" data-g="file">File</button>
+  </div>
+  <div id="galleryList"></div>
 </div></div>
 
 <!-- Sheet: sematan -->
@@ -483,9 +640,9 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     $('tabbar').hidden = false;
     const tab = new URLSearchParams(location.search).get('tab') || 'rooms';
     view = tab; setTab(tab);
-    if (tab === 'muse') { show('vMuse'); setHead('Akun Muse', 'Sisa token per akun', 'M', false); loadAccounts(); }
-    else if (tab === 'me') { show('vMe'); setHead('Saya', auth.name, auth.name, false); $('meName').textContent = auth.name;
-      $('meRole').textContent = auth.admin ? 'Admin (pemilik) — bisa membuat ruang, kick/unkick, beri tugas, ubah angka akun.' : 'Anggota'; refreshPush(true); }
+    if (tab === 'muse') { show('vMuse'); setHead('Akun Muse', 'Live token · IP · Yolo 24/7', 'A', false); loadAccounts(); loadYoloLog(); loadTokenLog(); loadLeaderboard(); }
+    else if (tab === 'me') { show('vMe'); setHead('Atur', auth.name, auth.name, false); $('meName').textContent = auth.name;
+      $('meRole').textContent = auth.admin ? 'Admin (pemilik) — bisa membuat ruang, kick/unkick, beri tugas, kelola akun & Yolo Mode.' : 'Anggota'; refreshPush(true); }
     else { view = 'rooms'; show('vRooms'); setHead('Muse Hub', auth.name + (auth.admin ? ' · admin' : ''), 'M', false); $('newRoomCard').hidden = !auth.admin; renderRooms(); loadRooms(); }
   }
   for (const b of document.querySelectorAll('.tabbar button')) b.addEventListener('click', () => go(b.dataset.tab === 'rooms' ? '/' : '/?tab=' + b.dataset.tab));
@@ -623,7 +780,16 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     pending = pending.filter(p => !p.serverId || !msgs.some(m => m.id === p.serverId));
     cursor = d.cursor || cursor;
     const online = membersL.filter(m => m.online).map(m => m.name);
-    setHead(room.name, (room.topic ? room.topic + ' · ' : '') + membersL.length + ' anggota' + (online.length ? ' · online: ' + online.join(', ') : ''), room.name, true);
+    const rd = d.readiness || { total: membersL.length, ready: membersL.length, paused: !!room.paused };
+    const readyStr = rd.total + ' akun, ' + rd.ready + ' siap' + (room.paused ? ' · DIHENTIKAN' : '');
+    setHead(room.name, readyStr + (online.length ? ' · online: ' + online.join(', ') : ''), room.name, true);
+    $('pausedBar').hidden = !room.paused;
+    $('actStop').hidden = !auth.admin;
+    $('actNewGroup').hidden = !auth.admin;
+    $('actStop').classList.toggle('paused', !!room.paused);
+    $('actStop').textContent = room.paused ? '▶ Lanjut' : '■ Stop';
+    const decCount = tasks.filter(t => t.pending_decision).length;
+    $('decBadge').hidden = !decCount; $('decBadge').textContent = decCount;
     renderLog(); renderPinBar();
     if (!$('infoSheet').hidden) renderInfo();
     if (!$('taskSheet').hidden) renderTasks();
@@ -645,8 +811,21 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
       const own = m.from === me, mentioned = (m.mentions || []).includes(me);
       const isPin = pins.some(p => p.id === m.id);
       const cls = 'msg' + (own ? ' own' : '') + (m._p ? (m._p.failed ? ' failed' : ' pending') : '') + (mentioned ? ' mentioned' : '');
+      let mediaHtml = '';
+      if (m.file && m.file.url) {
+        const furl = m.file.url + (auth && auth.token ? '?tok=' + encodeURIComponent(auth.token) : '');
+        const dlUrl = m.file.url + '?dl=1' + (auth && auth.token ? '&tok=' + encodeURIComponent(auth.token) : '');
+        const sz = m.file.size ? ' (' + (m.file.size > 1048576 ? (m.file.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(m.file.size / 1024)) + ' KB') + ')' : '';
+        if ((m.file.mime || '').startsWith('video/')) {
+          mediaHtml = '<div class="media-box"><video controls playsinline preload="metadata" src="' + esc(furl) + '"></video><div class="file-row"><span class="fn">🎬 ' + esc(m.file.name) + esc(sz) + '</span><a class="dl" href="' + esc(dlUrl) + '" download="' + esc(m.file.name) + '">Unduh</a></div></div>';
+        } else if ((m.file.mime || '').startsWith('image/')) {
+          mediaHtml = '<div class="media-box"><img src="' + esc(furl) + '" alt="' + esc(m.file.name) + '" loading="lazy"><div class="file-row"><span class="fn">🖼 ' + esc(m.file.name) + esc(sz) + '</span><a class="dl" href="' + esc(dlUrl) + '" download="' + esc(m.file.name) + '">Unduh</a></div></div>';
+        } else {
+          mediaHtml = '<div class="media-box"><div class="file-row"><span class="fn">📄 ' + esc(m.file.name) + esc(sz) + '</span><a class="dl" href="' + esc(dlUrl) + '" download="' + esc(m.file.name) + '">Unduh</a></div></div>';
+        }
+      }
       h += '<li class="' + cls + '" data-id="' + esc(m.id) + '"><div class="bubble">' + (own ? '' : '<div class="mname" style="color:' + color(m.from) + '">' + esc(m.from) + '</div>') +
-        '<div class="mtxt">' + render(m.text, me) + '</div><div class="mmeta">' + (isPin ? '📌 ' : '') + fmtTime(m.ts) + (own ? (m._p ? (m._p.failed ? ' ⚠' : ' 🕓') : ' ✓') : '') + '</div>' +
+        mediaHtml + '<div class="mtxt">' + render(m.text, me) + '</div><div class="mmeta">' + (isPin ? '📌 ' : '') + fmtTime(m.ts) + (own ? (m._p ? (m._p.failed ? ' ⚠' : ' 🕓') : ' ✓') : '') + '</div>' +
         (m._p && m._p.failed ? '<div class="retry" data-retry="' + esc(m._p.tmp) + '">' + esc(m._p.error || 'Gagal') + ' — ketuk untuk kirim ulang</div>' : '') + '</div></li>';
     }
     $('log').innerHTML = h;
@@ -712,6 +891,100 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     t.value = before + t.value.slice(pos); t.focus(); t.setSelectionRange(before.length, before.length); $('suggest').hidden = true;
   });
   $('atBtn').addEventListener('click', () => { const t = $('text'); t.value += (t.value && !/\s$/.test(t.value) ? ' ' : '') + '@'; t.focus(); suggest(); });
+  // Lampiran video/gambar/file
+  $('fileBtn').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', async () => {
+    const f = $('fileInput').files && $('fileInput').files[0];
+    $('fileInput').value = '';
+    if (!f || !roomId) return;
+    if (f.size > 4 * 1024 * 1024) { toast('File terlalu besar (maks 4 MB)'); return; }
+    toast('Mengunggah ' + f.name + '…');
+    const b64 = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result || '').split(',')[1] || '');
+      fr.onerror = rej;
+      fr.readAsDataURL(f);
+    });
+    const caption = $('text').value.trim();
+    const r = await api('POST', '/api/rooms/' + roomId + '/upload', { name: f.name, mime: f.type || 'application/octet-stream', data_base64: b64, caption });
+    if (!r.ok) { toast(r.data.error || 'Gagal mengunggah'); return; }
+    $('text').value = ''; autoGrow();
+    await loadRoomState();
+    toast('Lampiran terkirim');
+  });
+  // Tombol kontrol ruang (Laporan / UPDATE / Papan Kerja / + Grup / Stop)
+  $('actReport').addEventListener('click', async () => {
+    if (!roomId) return;
+    const r = await api('POST', '/api/rooms/' + roomId + '/report', { post: true });
+    if (r.ok) { toast('Laporan dikirim ke ruang'); loadRoomState(); } else toast(r.data.error || 'Gagal membuat laporan');
+  });
+  $('actUpdate').addEventListener('click', async () => {
+    toast('Memperbarui ruang & live token…');
+    const jobs = [loadRoomState()];
+    if (auth && auth.admin) jobs.push(api('POST', '/api/accounts/sync-all', { probe: true }));
+    await Promise.all(jobs);
+    await loadRoomState();
+    toast('UPDATE selesai');
+  });
+  $('actBoards').addEventListener('click', () => openSheet('taskSheet'));
+  $('actGallery').addEventListener('click', () => { openSheet('gallerySheet'); loadGallery(); });
+  $('actSearch').addEventListener('click', () => { openSheet('searchSheet'); runSearch(); });
+  $('actNewGroup').addEventListener('click', () => { go('/'); setTimeout(() => { if ($('newRoomForm')) $('newRoomForm').hidden = false; }, 100); });
+  // Cari & Ekspor Arsip
+  async function runSearch() {
+    if (!roomId) return;
+    const q = ($('searchIn').value || '').trim();
+    const r = await api('GET', '/api/rooms/' + roomId + '/search?q=' + encodeURIComponent(q));
+    if (!r.ok) { setMsg($('searchMsg'), r.data.error || 'Gagal mencari', 'err'); return; }
+    const list = r.data.messages || [];
+    setMsg($('searchMsg'), list.length + ' hasil ditemukan');
+    $('searchList').innerHTML = list.length ? list.slice().reverse().map(m =>
+      '<div class="ylog-item"><b>' + esc(m.from) + '</b> · ' + esc(fmtDate(m.ts)) + '<div>' + render(m.text) + '</div></div>'
+    ).join('') : '<p class="mute" style="margin-top:10px">Tidak ada pesan yang cocok.</p>';
+  }
+  $('searchBtn').addEventListener('click', runSearch);
+  $('searchIn').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
+  const exportRoom = async fmt => {
+    if (!roomId || !auth) return;
+    const r = await fetch('/api/rooms/' + roomId + '/export?format=' + fmt, { headers: { 'X-Muse-Token': auth.token } });
+    if (!r.ok) { toast('Gagal ekspor'); return; }
+    const blob = await r.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'muse-hub-' + roomId + '.' + fmt; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('Arsip ' + fmt.toUpperCase() + ' diunduh');
+  };
+  $('expJsonBtn').addEventListener('click', () => exportRoom('json'));
+  $('expCsvBtn').addEventListener('click', () => exportRoom('csv'));
+  // Galeri Karya
+  let galItems = [], galFilter = 'all';
+  async function loadGallery() {
+    if (!roomId) return;
+    const r = await api('GET', '/api/rooms/' + roomId + '/gallery');
+    if (!r.ok) { $('galleryList').innerHTML = '<p class="mute">Gagal memuat galeri.</p>'; return; }
+    galItems = r.data.items || []; renderGallery();
+  }
+  function renderGallery() {
+    const list = galFilter === 'all' ? galItems : galItems.filter(x => x.kind === galFilter);
+    $('galleryList').innerHTML = list.length ? list.map(f => {
+      const furl = f.url + (auth && auth.token ? '?tok=' + encodeURIComponent(auth.token) : '');
+      const dlUrl = f.url + '?dl=1' + (auth && auth.token ? '&tok=' + encodeURIComponent(auth.token) : '');
+      const prev = f.kind === 'video' ? '<video controls playsinline preload="metadata" src="' + esc(furl) + '"></video>'
+        : f.kind === 'image' ? '<img src="' + esc(furl) + '" alt="' + esc(f.name) + '" loading="lazy">' : '';
+      return '<div class="media-box" style="margin-bottom:10px">' + prev + '<div class="file-row"><span class="fn">' + esc(f.name) + ' · <small class="mute">' + esc(f.from) + '</small></span><a class="dl" href="' + esc(dlUrl) + '" download="' + esc(f.name) + '">Unduh</a></div></div>';
+    }).join('') : '<p class="mute" style="margin-top:12px">Belum ada foto/video/file di ruang ini.</p>';
+  }
+  $('galTabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-g]'); if (!b) return;
+    galFilter = b.dataset.g;
+    for (const x of $('galTabs').querySelectorAll('button')) x.classList.toggle('on', x.dataset.g === galFilter);
+    renderGallery();
+  });
+  $('actStop').addEventListener('click', async () => {
+    if (!roomId || !auth.admin) return;
+    const r = await api('POST', '/api/rooms/' + roomId + '/pause', {});
+    toast(r.ok ? (r.data.paused ? 'Ruang DIHENTIKAN (Stop)' : 'Ruang dilanjutkan kembali') : (r.data.error || 'Gagal'));
+    if (r.ok) loadRoomState();
+  });
 
   // menu pesan (salin / sematkan / balas)
   let menuMsg = null;
@@ -814,29 +1087,55 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     if (navigator.share) { try { await navigator.share({ title: 'Gabung ' + room.name + ' di Muse Hub', url: u }); } catch (e) {} } else copy(u, 'Link undangan');
   });
 
-  // tugas
+  // Papan Kerja (Work Board)
+  let activeBoard = 'all';
+  const BOARD_LABEL = { 'stok-konten': 'Stok Konten', microstock: 'Microstock', umum: 'Umum' };
+  const STATUS_LABEL = { baru: 'antre (baru)', dikerjakan: 'jalan (dikerjakan)', selesai: 'selesai' };
+  $('boardTabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-board]'); if (!b) return;
+    activeBoard = b.dataset.board;
+    for (const x of $('boardTabs').querySelectorAll('button')) x.classList.toggle('on', x.dataset.board === activeBoard);
+    renderTasks();
+  });
   function renderTasks() {
     $('taskForm').hidden = !auth.admin;
     if (auth.admin) { const cur = $('taskTo').value; $('taskTo').innerHTML = membersL.map(m => '<option>' + esc(m.name) + '</option>').join(''); if (cur) $('taskTo').value = cur; }
+    const filtered = activeBoard === 'all' ? tasks : tasks.filter(t => (t.board || 'umum') === activeBoard);
+    $('stQueued').textContent = filtered.filter(t => t.status === 'baru').length;
+    $('stRunning').textContent = filtered.filter(t => t.status === 'dikerjakan').length;
+    $('stDone').textContent = filtered.filter(t => t.status === 'selesai').length;
     const order = { baru: 0, dikerjakan: 1, selesai: 2 };
-    const list = tasks.slice().sort((a, b) => order[a.status] - order[b.status] || b.created_at.localeCompare(a.created_at));
+    const list = filtered.slice().sort((a, b) => (b.pending_decision ? 1 : 0) - (a.pending_decision ? 1 : 0) || order[a.status] - order[b.status] || b.created_at.localeCompare(a.created_at));
     $('taskList').innerHTML = list.length ? list.map(t => {
       const mine = auth.admin || t.to === auth.name;
-      return '<div class="taskitem" data-task="' + esc(t.id) + '"><div class="ttxt">' + esc(t.text) + '</div><small>untuk <b>' + esc(t.to) + '</b> · dari ' + esc(t.by) + ' · ' + fmtDate(t.created_at) + (t.done_at ? ' · selesai ' + fmtDate(t.done_at) : '') + '</small>' +
-        '<span class="tstat ' + t.status + '">' + t.status + '</span>' +
+      const btag = '<span class="board-tag">' + esc(BOARD_LABEL[t.board || 'umum'] || t.board) + '</span>';
+      const dec = t.pending_decision ? '<span class="dec-badge">⏳ Butuh Keputusan</span>' : (t.auto_approved_by ? '<span class="auto-badge">⚡ Yolo Auto-Approved</span>' : '');
+      const due = t.due_at ? '<span class="pill ' + (Date.now() > Date.parse(t.due_at) && t.status !== 'selesai' ? 'bad' : 'warn') + '" style="margin-left:6px">⏰ ' + esc(fmtDate(t.due_at)) + '</span>' : '';
+      return '<div class="taskitem" data-task="' + esc(t.id) + '"><div class="ttxt">' + btag + esc(t.text) + '</div><small>untuk <b>' + esc(t.to) + '</b> · dari ' + esc(t.by) + ' · ' + fmtDate(t.created_at) + (t.done_at ? ' · selesai ' + fmtDate(t.done_at) : '') + '</small>' +
+        '<span class="tstat ' + t.status + '">' + esc(STATUS_LABEL[t.status] || t.status) + '</span>' + dec + due +
         (mine ? '<div class="tbtns"><select data-tstat aria-label="Status tugas">' + ['baru', 'dikerjakan', 'selesai'].map(s => '<option' + (s === t.status ? ' selected' : '') + '>' + s + '</option>').join('') + '</select>' +
+          (t.pending_decision ? '<button class="btn sm" type="button" data-tapprove>Setujui ✓</button>' : '') +
+          (t.due_at && t.status !== 'selesai' ? '<button class="btn sm ghost" type="button" data-tremind>⏰ Ingatkan</button>' : '') +
           (t.status !== 'selesai' ? '<button class="btn sm" type="button" data-tdone>Selesai ✓</button>' : '') + (auth.admin ? '<button class="btn sm danger" type="button" data-tdel>Hapus</button>' : '') + '</div>' : '') + '</div>';
-    }).join('') : '<p class="mute" style="margin-top:12px">Belum ada tugas.</p>';
+    }).join('') : '<p class="mute" style="margin-top:12px">Belum ada tugas di papan ini.</p>';
   }
   $('taskAdd').addEventListener('click', async () => {
-    const r = await api('POST', '/api/rooms/' + roomId + '/task', { to: $('taskTo').value, text: $('taskText').value });
-    setMsg($('taskMsg'), r.ok ? 'Tugas diberikan ke ' + r.data.task.to : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
-    if (r.ok) { $('taskText').value = ''; await loadRoomState(); renderTasks(); }
+    const dueV = $('taskDue').value, remV = $('taskRemind').value;
+    const r = await api('POST', '/api/rooms/' + roomId + '/task', {
+      to: $('taskTo').value, text: $('taskText').value, board: $('taskBoard').value,
+      pending_decision: $('taskDecision').checked,
+      due_at: dueV ? new Date(dueV).toISOString() : undefined,
+      remind_at: remV ? new Date(remV).toISOString() : undefined,
+    });
+    setMsg($('taskMsg'), r.ok ? (r.data.task.auto_approved_by ? '⚡ Tugas dibuat & otomatis disetujui Yolo Mode (' + r.data.task.auto_approved_by + ')' : 'Tugas diberikan ke ' + r.data.task.to) : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
+    if (r.ok) { $('taskText').value = ''; $('taskDue').value = ''; $('taskRemind').value = ''; $('taskDecision').checked = false; await loadRoomState(); renderTasks(); }
   });
   $('taskList').addEventListener('click', async e => {
     const it = e.target.closest('[data-task]'); if (!it) return;
     let r;
     if (e.target.closest('[data-tdone]')) r = await api('POST', '/api/rooms/' + roomId + '/task/done', { id: it.dataset.task });
+    else if (e.target.closest('[data-tapprove]')) r = await api('POST', '/api/rooms/' + roomId + '/task/approve', { id: it.dataset.task });
+    else if (e.target.closest('[data-tremind]')) r = await api('POST', '/api/rooms/' + roomId + '/task/remind', { id: it.dataset.task });
     else if (e.target.closest('[data-tdel]')) { if (!confirm('Hapus tugas ini?')) return; r = await api('POST', '/api/rooms/' + roomId + '/task/delete', { id: it.dataset.task }); }
     else return;
     setMsg($('taskMsg'), r.ok ? 'Tersimpan' : (r.data.error || 'Gagal'), r.ok ? 'ok' : 'err');
@@ -862,7 +1161,62 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
     await loadRoomState(); renderPins();
   });
 
-  // ---------- akun Muse ----------
+  // ---------- akun Muse (Live Token + IP Status + Yolo Mode) ----------
+  let yoloLog = [];
+  async function loadYoloLog() {
+    const r = await api('GET', '/api/yolo/log');
+    if (!r.ok) return;
+    yoloLog = r.data.log || [];
+    $('yoloLogList').innerHTML = yoloLog.length ? yoloLog.slice(0, 25).map(x =>
+      '<div class="ylog-item"><b>' + esc(x.account) + '</b> · ' + esc(x.detail) + '<small>' + esc(fmtDate(x.ts)) + ' (' + esc(ago(x.ts)) + ')' + (x.action ? ' · ' + esc(x.action) : '') + '</small></div>'
+    ).join('') : '<p class="mute" style="font-size:13px">Belum ada aktivitas auto-approve.</p>';
+  }
+  $('yoloLogRefresh').addEventListener('click', () => loadYoloLog());
+  async function loadTokenLog() {
+    const r = await api('GET', '/api/accounts/token-log?days=7');
+    if (!r.ok) return;
+    const days = r.data.days || [];
+    $('tokenLogList').innerHTML = days.length ? days.map(d =>
+      '<div class="ylog-item"><b>' + esc(d.date) + '</b>' + (d.top ? ' <span class="pill warn">Terbanyak: ' + esc(d.top) + '</span>' : '') +
+      '<small>' + d.accounts.map(a => esc(a.name) + ': ' + (a.weekly_pct != null ? a.weekly_pct + '%' : '—') + (a.extra_tokens != null ? ' · ' + Number(a.extra_tokens).toLocaleString('id-ID') + ' tok' : '')).join(' | ') + '</small></div>'
+    ).join('') : '<p class="mute" style="font-size:13px">Belum ada catatan pemakaian harian.</p>';
+  }
+  $('tokenLogRefresh').addEventListener('click', loadTokenLog);
+  async function loadLeaderboard() {
+    const r = await api('GET', '/api/stats/leaderboard');
+    if (!r.ok) return;
+    const rows = r.data.leaderboard || [];
+    const medals = ['🥇', '🥈', '🥉'];
+    $('leaderList').innerHTML = rows.length ? rows.map((x, i) =>
+      '<div class="ylog-item" style="display:flex;align-items:center;gap:8px"><span style="font-size:18px;width:26px">' + (medals[i] || '#' + x.rank) + '</span>' +
+      '<div style="flex:1"><b>' + esc(x.name) + '</b> <span class="pill live">' + x.score + ' pts</span><small>✅ ' + x.tasks_completed + ' tugas · 📸 ' + x.ig_accounts_created + ' akun IG · 🔥 ' + x.daily_streak + 'h streak</small></div>' +
+      (auth && auth.admin ? '<button class="btn sm ghost" type="button" data-igplus="' + esc(x.name) + '">+1 IG</button>' : '') + '</div>'
+    ).join('') : '<p class="mute" style="font-size:13px">Belum ada data statistik.</p>';
+  }
+  $('leaderRefresh').addEventListener('click', loadLeaderboard);
+  $('leaderList').addEventListener('click', async e => {
+    const b = e.target.closest('[data-igplus]'); if (!b) return;
+    const r = await api('POST', '/api/stats/metric', { account: b.dataset.igplus, ig_accounts_delta: 1 });
+    if (r.ok) { toast('+1 akun IG dicatat untuk ' + b.dataset.igplus); loadLeaderboard(); }
+  });
+  $('accInvCreate').addEventListener('click', async () => {
+    const r = await api('POST', '/api/account-invites', { note: $('accInvNote').value.trim() });
+    if (!r.ok) { toast(r.data.error || 'Gagal'); return; }
+    $('accInvCode').textContent = r.data.invite.code;
+    $('accInvUrl').textContent = r.data.url;
+    $('accInvBox').hidden = false;
+  });
+  $('accInvCopy').addEventListener('click', () => copy($('accInvUrl').textContent, 'Link undangan akun'));
+  $('rdBtn').addEventListener('click', async () => {
+    const code = $('rdCode').value.trim().toUpperCase(), name = $('rdName').value.trim(), plan = $('rdPlan').value.trim();
+    if (!code || !name) { setMsg($('rdMsg'), 'Isi kode undangan dan nama akun', 'err'); return; }
+    const r = await api('POST', '/api/account-invites/' + encodeURIComponent(code) + '/redeem', { name, plan }, null);
+    if (!r.ok) { setMsg($('rdMsg'), r.data.error || 'Gagal klaim kode', 'err'); return; }
+    setMsg($('rdMsg'), 'Akun ' + r.data.name + ' berhasil ditambahkan!', 'ok');
+    $('rdTokVal').textContent = r.data.reader_token; $('rdTokBox').hidden = false;
+    $('rdCode').value = ''; $('rdName').value = ''; $('rdPlan').value = '';
+    loadAccounts();
+  });
   async function loadAccounts() {
     const r = await api('GET', '/api/accounts');
     if (!r.ok) { $('accList').innerHTML = '<div class="empty">' + esc(r.data.error || 'Gagal memuat') + '</div>'; return; }
@@ -871,34 +1225,80 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   let editing = null, readerShown = {};
   function renderAccounts() {
     $('accAdd').hidden = !auth.admin;
+    $('accInviteCard').hidden = !auth.admin;
+    $('syncAllBtn').hidden = !auth.admin;
+    const ready = accounts.filter(a => (a.weekly_pct == null || a.weekly_pct < 100) && a.sync_status !== 'error').length;
+    $('accReadySub').textContent = accounts.length + ' akun, ' + ready + ' siap · ' + accounts.filter(a => a.yolo_mode).length + ' Yolo 24/7 aktif';
     $('accList').innerHTML = accounts.map(a => {
       const pct = a.weekly_pct, cls = pct == null ? '' : pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : '';
-      let h = '<div class="acc" data-acc="' + esc(a.name) + '"><div class="ah"><span class="av" style="background:' + color(a.name) + '">' + esc(a.name[0].toUpperCase()) + '</span><span class="an"><b>' + esc(a.name) + '</b>' +
+      const srcPill = a.source === 'live' ? '<span class="pill live">● LIVE</span>'
+        : a.source === 'reader' ? '<span class="pill live">● READER</span>'
+        : a.source === 'manual' ? '<span class="pill">manual</span>'
+        : '<span class="pill off">Belum tersambung</span>';
+      const statusPill = a.online ? '<span class="pill on">● Online</span>' : '<span class="pill off">○ Offline</span>';
+      const ipPill = a.ip ? '<span class="pill">🌐 ' + esc(a.ip) + (a.country ? ' · ' + esc(a.country) : '') + '</span>' : '<span class="pill off">🌐 IP belum tercatat</span>';
+      const dcWarn = (a.is_cloudflare || a.is_datacenter)
+        ? '<span class="pill bad">⚠ ' + (a.is_cloudflare ? 'IP Cloudflare' : 'IP Datacenter') + (a.org ? ' (' + esc(a.org) + ')' : '') + '</span>' : '';
+      const syncWarn = a.sync_status === 'auth_required' ? '<span class="pill warn">🔑 Butuh secret Muse</span>'
+        : a.sync_status === 'error' ? '<span class="pill bad">⚠ Gagal sync</span>' : '';
+      let h = '<div class="acc" data-acc="' + esc(a.name) + '"><div class="ah"><span class="av" style="background:' + color(a.name) + '">' + esc(a.name[0].toUpperCase()) + (a.online ? '<i class="odot"></i>' : '') + '</span><span class="an"><b>' + esc(a.name) + '</b>' +
         (a.plan ? '<span class="plan">' + esc(a.plan) + '</span>' : '') + (a.owner ? ' <span class="mute" style="font-size:12px">· pemilik</span>' : '') + '</span>' +
-        (auth.admin ? '<button class="btn sm ghost" type="button" data-aedit>' + (editing === a.name ? 'Tutup' : 'Ubah') + '</button>' : '') + '</div>' +
+        (auth.admin ? '<button class="btn sm ghost" type="button" data-async title="Cek live token">↻ Live</button> <button class="btn sm ghost" type="button" data-aedit>' + (editing === a.name ? 'Tutup' : 'Ubah') + '</button>' : '') + '</div>' +
+        '<div class="pills">' + statusPill + srcPill + ipPill + dcWarn + syncWarn + '</div>' +
         '<div class="bar"><i class="' + cls + '" style="width:' + (pct == null ? 0 : pct) + '%"></i></div>' +
         '<div class="kv"><div><small>Limit mingguan terpakai</small><b>' + (pct == null ? '—' : pct + '%') + '</b>' + (pct == null ? '' : ' <span class="mute" style="font-size:12px">sisa ' + Math.round((100 - pct) * 10) / 10 + '%</span>') + '</div>' +
         '<div><small>Reset</small><b>' + (a.reset_at ? esc(fmtDate(a.reset_at)) : '—') + '</b>' + (a.reset_at ? '<br><span class="mute" style="font-size:12px">' + until(a.reset_at) + '</span>' : '') + '</div>' +
         '<div><small>Token ekstra tersisa</small><b>' + (a.extra_tokens == null ? '—' : Number(a.extra_tokens).toLocaleString('id-ID')) + '</b></div>' +
         '<div><small>Plan</small><b>' + (a.plan ? esc(a.plan) : '—') + '</b></div></div>' +
-        '<div class="upd">Diperbarui: ' + (a.updated_at ? esc(fmtDate(a.updated_at)) + ' (' + ago(a.updated_at) + ')' : 'belum pernah') + (a.source ? ' · sumber: ' + (a.source === 'reader' ? 'auto-reader' : 'manual') : '') + (a.reader ? ' · reader aktif' : '') + '</div>';
+        '<div class="yolo-row"><div class="yl"><b>⚡ Yolo Mode (Auto-Approve 24/7)</b><small>' + (a.yolo_mode ? 'Aktif — keputusan & tugas otomatis disetujui' : 'Nonaktif — menunggu persetujuan manual') + '</small></div>' +
+        '<button type="button" class="switch' + (a.yolo_mode ? ' on' : '') + '" data-ayolo aria-label="Toggle Yolo Mode ' + esc(a.name) + '"' + (auth.admin ? '' : ' disabled') + '></button></div>' +
+        (a.sync_error ? '<div class="note" style="color:var(--warn)">' + esc(a.sync_error) + '</div>' : '') +
+        '<div class="upd">Diperbarui: ' + (a.updated_at ? esc(fmtDate(a.updated_at)) + ' (' + ago(a.updated_at) + ')' : 'belum pernah') + (a.source ? ' · sumber: ' + (a.source === 'live' ? 'live' : a.source === 'reader' ? 'auto-reader' : 'manual') : '') + (a.reader ? ' · reader aktif' : '') + '</div>';
       if (auth.admin && editing === a.name) {
         const rl = a.reset_at ? new Date(new Date(a.reset_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
         h += '<div class="accform"><label>Plan<input data-f="plan" maxlength="40" value="' + esc(a.plan || '') + '" placeholder="mis. Pro"></label>' +
           '<label>Limit mingguan terpakai (%)<input data-f="weekly_pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="' + (pct == null ? '' : pct) + '"></label>' +
           '<label>Waktu reset<input data-f="reset_at" type="datetime-local" value="' + rl + '"></label>' +
           '<label>Token ekstra tersisa<input data-f="extra_tokens" type="number" inputmode="numeric" min="0" step="1" value="' + (a.extra_tokens == null ? '' : a.extra_tokens) + '"></label>' +
-          '<div class="full row" style="margin-top:2px"><button class="btn" type="button" data-asave>Simpan</button><button class="btn ghost" type="button" data-areader>Buat token auto-reader</button>' + (a.owner ? '' : '<button class="btn danger" type="button" data-adel>Hapus</button>') + '</div>' +
+          '<div class="full row" style="margin-top:2px;flex-wrap:wrap"><button class="btn" type="button" data-asave>Simpan</button><button class="btn ghost" type="button" data-areader>Buat token auto-reader</button><button class="btn ghost" type="button" data-aip>Deteksi IP</button>' + (a.owner ? '' : '<button class="btn danger" type="button" data-adel>Hapus</button>') + '</div>' +
           '<div class="full msgline" data-amsg></div>' +
           (readerShown[a.name] ? '<div class="full tokenbox"><b>Token auto-reader ' + esc(a.name) + '</b> (tampil sekali):<code>' + esc(readerShown[a.name]) + '</code><span class="note">Pakai di <code>reader/muse-usage-reader.mjs</code> pada komputer yang login ke akun ini. Membuat token baru membatalkan token lama.</span></div>' : '') + '</div>';
       }
       return h + '</div>';
     }).join('');
   }
+  $('syncAllBtn').addEventListener('click', async () => {
+    setMsg($('syncAllMsg'), 'Menghubungi sumber live Muse…');
+    const r = await api('POST', '/api/accounts/sync-all', { probe: true });
+    if (!r.ok) { setMsg($('syncAllMsg'), r.data.error || 'Gagal sync', 'err'); return; }
+    const okN = (r.data.results || []).filter(x => x.ok).length;
+    const authN = (r.data.results || []).filter(x => x.sync_status === 'auth_required').length;
+    setMsg($('syncAllMsg'), okN ? okN + ' akun tersinkron live' : 'Muse.ai terjangkau (HTTP 401 auth_required untuk ' + authN + ' akun — set secret MUSE_COOKIE_<NAMA> di server atau gunakan auto-reader)', okN ? 'ok' : '');
+    accounts = r.data.accounts || accounts; renderAccounts();
+  });
+  $('netCheckBtn').addEventListener('click', async () => {
+    const r = await api('GET', '/api/net-check');
+    if (!r.ok) { toast(r.data.error || 'Gagal cek IP'); return; }
+    const d = r.data;
+    toast('IP: ' + (d.ip || 'lokal') + (d.country ? ' (' + d.country + ')' : '') + (d.is_datacenter ? ' — ⚠ Datacenter/Cloudflare' : ' — Aman'));
+  });
   $('accList').addEventListener('click', async e => {
     const card = e.target.closest('[data-acc]'); if (!card) return;
     const name = card.dataset.acc;
     if (e.target.closest('[data-aedit]')) { editing = editing === name ? null : name; renderAccounts(); return; }
+    if (e.target.closest('[data-ayolo]')) {
+      const r = await api('POST', '/api/accounts/' + encodeURIComponent(name) + '/yolo', {});
+      if (!r.ok) { toast(r.data.error || 'Gagal'); return; }
+      toast('Yolo Mode ' + name + ': ' + (r.data.account.yolo_mode ? 'AKTIF 24/7' : 'nonaktif'));
+      loadAccounts(); loadYoloLog(); return;
+    }
+    if (e.target.closest('[data-async]')) {
+      toast('Cek live token ' + name + '…');
+      const r = await api('POST', '/api/accounts/' + encodeURIComponent(name) + '/sync', { probe: true });
+      if (r.ok) toast(r.data.ok ? name + ' live tersinkron' : name + ': HTTP ' + (r.data.http_status || '?') + ' (' + (r.data.sync_status || 'error') + ')');
+      else toast(r.data.error || 'Gagal sync');
+      loadAccounts(); return;
+    }
     const msgEl = card.querySelector('[data-amsg]');
     if (e.target.closest('[data-asave]')) {
       const v = f => card.querySelector('[data-f="' + f + '"]').value.trim();
@@ -907,6 +1307,11 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
       const r = await api('POST', '/api/accounts/' + encodeURIComponent(name), body);
       if (!r.ok) { setMsg(msgEl, r.data.error || 'Gagal', 'err'); return; }
       editing = null; toast('Angka ' + name + ' tersimpan'); loadAccounts();
+    }
+    if (e.target.closest('[data-aip]')) {
+      const r = await api('POST', '/api/accounts/' + encodeURIComponent(name) + '/ip', {});
+      if (!r.ok) { setMsg(msgEl, r.data.error || 'Gagal', 'err'); return; }
+      toast('IP ' + name + ' diperbarui'); loadAccounts();
     }
     if (e.target.closest('[data-areader]')) {
       if (!confirm('Buat token auto-reader baru untuk ' + name + '? Token lama tidak berlaku lagi.')) return;

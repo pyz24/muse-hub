@@ -60,6 +60,22 @@ async function readWithBrowser(url, headed) {
   } finally { await ctx.close(); }
 }
 
+async function readEgressIp() {
+  try {
+    const r = await fetch('https://ipinfo.io/json', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return {};
+    const j = await r.json();
+    const org = String(j.org || '');
+    const mAsn = org.match(/^AS(\d+)/i);
+    return {
+      ip: j.ip || undefined,
+      country: j.country || undefined,
+      asn: mAsn ? Number(mAsn[1]) : undefined,
+      org: org || undefined,
+    };
+  } catch (e) { return {}; }
+}
+
 async function main() {
   const a = process.argv.slice(2);
   const opt = k => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined; };
@@ -80,6 +96,10 @@ async function main() {
     usage = parseUsageText(await readWithBrowser(url, a.includes('--headed')));
   } else throw new Error('pilih mode: --manual | --from-file <file> | --browser');
   if (!Object.keys(usage).length) throw new Error('tidak ada angka yang terbaca — sesuaikan PATTERNS');
+  if (!a.includes('--no-ip')) {
+    const net = await readEgressIp();
+    Object.assign(usage, net);
+  }
   console.log('terbaca:', JSON.stringify(usage));
   if (a.includes('--dry-run')) return;
   const hub = (process.env.HUB_URL || '').replace(/\/+$/, ''), tok = process.env.MUSE_READER_TOKEN || '';

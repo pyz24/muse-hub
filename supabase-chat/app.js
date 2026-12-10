@@ -64,8 +64,16 @@
   const toast = msg => { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600); };
   const line = (id, msg, kind) => { const e = $(id); e.textContent = msg || ''; e.className = 'msgline' + (kind ? ' ' + kind : ''); };
   const copy = async text => { try { await navigator.clipboard.writeText(text); toast('Disalin'); } catch (e) { prompt('Salin:', text); } };
-  const views = ['vLogin', 'vRooms', 'vInvite', 'vRoom'];
-  const show = v => views.forEach(x => { $(x).hidden = x !== v; });
+  const views = ['vLogin', 'vRooms', 'vInvite', 'vRoom', 'vAccounts', 'vSettings'];
+  const show = v => {
+    views.forEach(x => { if ($(x)) $(x).hidden = x !== v; });
+    const tb = $('tabbar');
+    if (tb) {
+      tb.hidden = !['vRooms', 'vAccounts', 'vSettings'].includes(v);
+      const map = { vRooms: 'rooms', vAccounts: 'accounts', vSettings: 'settings' };
+      for (const b of tb.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === map[v]);
+    }
+  };
   const setHead = (title, sub, { back = false, av = null } = {}) => {
     $('headTitle').textContent = title; $('headSub').textContent = sub || '';
     $('backBtn').hidden = !back; $('headAv').textContent = initial(av || title); $('headAv').style.background = av ? color(av) : '';
@@ -122,6 +130,8 @@
     const p = h.split('/').filter(Boolean);
     if (p[0] === 'invite' && p[1]) return { v: 'invite', id: p[1], code: p[2] || '' };
     if (p[0] === 'r' && p[1]) return { v: 'room', id: p[1], code: p[2] || '' };
+    if (p[0] === 'accounts') return { v: 'accounts' };
+    if (p[0] === 'settings') return { v: 'settings' };
     return { v: 'home' };
   }
   async function route() {
@@ -132,6 +142,8 @@
     if (r.v === 'invite') return showInvite(r.id, r.code);
     if (!store.token) { showLogin(); return; }
     if (r.v === 'room') return openRoom(r.id, r.code);
+    if (r.v === 'accounts') return showAccounts();
+    if (r.v === 'settings') return showSettings();
     return showRooms();
   }
   window.addEventListener('hashchange', route);
@@ -931,6 +943,112 @@
   });
   // Tinggi header -> var(--head-h) supaya bar sematan menempel tepat di bawah header sticky.
   if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--head-h', $('head').offsetHeight + 'px')).observe($('head'));
+
+  // ================= PRO: AKUN MUSE, YOLO MODE, ATUR & KONTROL RUANG =================
+  const LIVE_FN = SB_URL ? SB_URL + '/functions/v1/live-token' : '';
+  const DEFAULT_PRO_ACCS = ['Afis', 'Jirayut', 'When', 'Prabowo', 'Depin'].map(n => ({
+    name: n, plan: '', weekly_pct: null, reset_at: null, extra_tokens: null, source: null,
+    sync_status: 'unconfigured', online: false, ip: null, country: null, is_datacenter: false,
+    is_cloudflare: false, yolo_mode: false, owner: n === 'Afis', updated_at: null,
+  }));
+  let proAccounts = store.proAccounts || DEFAULT_PRO_ACCS;
+  let proYoloLog = store.proYoloLog || [];
+  let roomPaused = false;
+
+  if ($('tabbar')) {
+    $('tabbar').addEventListener('click', e => {
+      const b = e.target.closest('[data-tab]'); if (!b) return;
+      const t = b.dataset.tab;
+      location.hash = t === 'rooms' ? '#/' : t === 'accounts' ? '#/accounts' : '#/settings';
+    });
+  }
+  async function loadProAccounts() {
+    try {
+      const j = await api('hub_accounts_list');
+      if (j && Array.isArray(j.accounts)) { proAccounts = j.accounts; store.proAccounts = proAccounts; save(); }
+    } catch (e) { /* pro.sql opsional; gunakan state lokal tanpa merusak chat */ }
+    try {
+      const yl = await api('hub_yolo_log_list');
+      if (yl && Array.isArray(yl.log)) { proYoloLog = yl.log; store.proYoloLog = proYoloLog; save(); }
+    } catch (e) {}
+    renderProAccounts();
+  }
+  function renderProAccounts() {
+    if (!$('accList')) return;
+    const ready = proAccounts.filter(a => (a.weekly_pct == null || a.weekly_pct < 100) && a.sync_status !== 'error').length;
+    if ($('accReadySub')) $('accReadySub').textContent = proAccounts.length + ' akun, ' + ready + ' siap · ' + proAccounts.filter(a => a.yolo_mode).length + ' Yolo 24/7 aktif';
+    $('accList').innerHTML = proAccounts.map(a => {
+      const pct = a.weekly_pct, cls = pct == null ? '' : pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : '';
+      const src = a.source === 'live' ? '<span class="pill live">● LIVE</span>'
+        : a.source === 'reader' ? '<span class="pill live">● READER</span>'
+        : '<span class="pill off">Belum tersambung</span>';
+      const st = a.online ? '<span class="pill on">● Online</span>' : '<span class="pill off">○ Offline</span>';
+      const ip = a.ip ? '<span class="pill">🌐 ' + esc(a.ip) + (a.country ? ' · ' + esc(a.country) : '') + '</span>' : '<span class="pill off">🌐 IP belum tercatat</span>';
+      const dc = (a.is_cloudflare || a.is_datacenter) ? '<span class="pill bad">⚠ ' + (a.is_cloudflare ? 'IP Cloudflare' : 'IP Datacenter') + '</span>' : '';
+      return '<div class="acc" data-acc="' + esc(a.name) + '"><div class="ah"><span class="av" style="background:' + color(a.name) + '">' + esc(initial(a.name)) + '</span><span class="an"><b>' + esc(a.name) + '</b>' + (a.plan ? ' <span class="pill">' + esc(a.plan) + '</span>' : '') + '</span></div>' +
+        '<div class="pills">' + st + src + ip + dc + '</div>' +
+        '<div class="bar"><i class="' + cls + '" style="width:' + (pct == null ? 0 : pct) + '%"></i></div>' +
+        '<div class="kv"><div><small>Limit mingguan</small><b>' + (pct == null ? '—' : pct + '%') + '</b></div><div><small>Token ekstra</small><b>' + (a.extra_tokens == null ? '—' : Number(a.extra_tokens).toLocaleString('id-ID')) + '</b></div></div>' +
+        '<div class="yolo-row"><div><b>⚡ Yolo Mode 24/7</b><div class="mute" style="font-size:11.5px">' + (a.yolo_mode ? 'Aktif — auto-approve' : 'Nonaktif') + '</div></div>' +
+        '<button type="button" class="switch' + (a.yolo_mode ? ' on' : '') + '" data-yolo="' + esc(a.name) + '"' + (store.admin ? '' : ' disabled') + '></button></div></div>';
+    }).join('');
+    if ($('yoloLogList')) {
+      $('yoloLogList').innerHTML = proYoloLog.length ? proYoloLog.slice(0, 20).map(x =>
+        '<div class="ylog-item"><b>' + esc(x.account) + '</b> · ' + esc(x.detail) + '<small>' + esc(fmtShort(x.ts)) + '</small></div>'
+      ).join('') : '<p class="mute" style="font-size:13px">Belum ada aktivitas auto-approve.</p>';
+    }
+  }
+  async function showAccounts() {
+    show('vAccounts'); setHead('Akun Muse', 'Live token · IP · Yolo 24/7'); setMenu([{ label: 'Muat ulang', fn: loadProAccounts }, { label: 'Keluar (logout)', fn: logout, danger: true }]);
+    renderProAccounts();
+    await loadProAccounts();
+  }
+  function showSettings() {
+    show('vSettings'); setHead('Atur', store.name); setMenu([{ label: 'Notifikasi push 🔔', fn: openPush }, { label: 'Keluar (logout)', fn: logout, danger: true }]);
+    if ($('setMeName')) $('setMeName').textContent = store.name || 'Pengaturan';
+    if ($('setMeRole')) $('setMeRole').textContent = store.admin ? 'Admin (pemilik) — RUANG 100 JT & semua ruang aktif.' : 'Anggota';
+  }
+  if ($('setPushBtn')) $('setPushBtn').onclick = openPush;
+  if ($('setLogoutBtn')) $('setLogoutBtn').onclick = logout;
+  if ($('accList')) $('accList').addEventListener('click', async e => {
+    const b = e.target.closest('[data-yolo]'); if (!b || !store.admin) return;
+    const nm = b.dataset.yolo;
+    try { await api('hub_account_yolo_toggle', { p_name: nm }); await loadProAccounts(); }
+    catch (er) {
+      const a = proAccounts.find(x => x.name === nm);
+      if (a) { a.yolo_mode = !a.yolo_mode; proYoloLog.unshift({ account: nm, detail: 'Yolo Mode 24/7 ' + (a.yolo_mode ? 'diaktifkan' : 'dimatikan') + ' (lokal)', ts: new Date().toISOString() }); store.proAccounts = proAccounts; store.proYoloLog = proYoloLog; save(); renderProAccounts(); }
+    }
+    toast('Yolo Mode ' + nm + ' diperbarui');
+  });
+  if ($('accSyncBtn')) $('accSyncBtn').onclick = async () => {
+    line('accSyncMsg', 'Menghubungi Edge Function live-token…');
+    try {
+      const r = await fetch(LIVE_FN, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Muse-Token': store.token }, body: JSON.stringify({}) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      line('accSyncMsg', 'Live sync selesai — memuat data terbaru…', 'ok');
+      await loadProAccounts();
+    } catch (er) { line('accSyncMsg', 'Edge Function live-token belum dideploy di Supabase (' + er.message + ') — lihat pro.sql & functions/live-token', 'err'); }
+  };
+  if ($('actUpdate')) $('actUpdate').onclick = async () => { toast('UPDATE…'); if (typeof pull === 'function') await pull(); toast('Terbaru'); };
+  if ($('actNewGroup')) $('actNewGroup').onclick = () => { location.hash = '#/'; setTimeout(() => { if ($('nrForm')) $('nrForm').hidden = false; }, 120); };
+  if ($('actBoards')) $('actBoards').onclick = () => { if (typeof openTasks === 'function') openTasks(); };
+  if ($('actReport')) $('actReport').onclick = () => {
+    const ready = proAccounts.filter(a => (a.weekly_pct == null || a.weekly_pct < 100)).length;
+    const yolo = proAccounts.filter(a => a.yolo_mode).map(a => a.name);
+    const rep = '📊 LAPORAN: ' + proAccounts.length + ' akun, ' + ready + ' siap · Yolo 24/7: ' + (yolo.length ? yolo.join(', ') : 'nonaktif');
+    if ($('text')) { $('text').value = rep; $('text').focus(); }
+    toast('Ringkasan laporan siap dikirim');
+  };
+  if ($('actStop')) $('actStop').onclick = async () => {
+    if (!store.admin) { toast('Hanya admin (Afis)'); return; }
+    roomPaused = !roomPaused;
+    if ($('pausedBar')) $('pausedBar').hidden = !roomPaused;
+    $('actStop').classList.toggle('paused', roomPaused);
+    $('actStop').textContent = roomPaused ? '▶ Lanjut' : '■ Stop';
+    try { if (typeof curRoom !== 'undefined' && curRoom) await api('hub_room_pause', { p_room_id: curRoom.id, p_paused: roomPaused }); } catch (e) {}
+    toast(roomPaused ? 'Ruang DIHENTIKAN (Stop)' : 'Ruang dilanjutkan');
+  };
 
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
   route();
