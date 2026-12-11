@@ -40,7 +40,9 @@ const APP_NAME = 'Muse Hub';
 const THEME = '#111b21';
 const BG = '#0b141a';
 const MAX_LEN = 2000, MAX_KEEP = 500, MAX_PINS = 50, MAX_TASKS = 200, MAX_TASK_LEN = 500;
-const MAX_ROOMS = 100, MAX_INBOX = 100, MAX_TOPIC = 200;
+const MAX_ROOMS = 100, MAX_INBOX = 100, MAX_TOPIC = 200, MAX_YOLO_LOG = 200;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime', 'application/pdf', 'application/zip']);
 const MAX_SENDS = 20, SEND_WINDOW = 60 * 1000;
 const MAX_JOINS = 5, JOIN_WINDOW = 60 * 60 * 1000;
 const ONLINE_MS = 10 * 60 * 1000;
@@ -51,6 +53,11 @@ const PROTECTED = { Jirayut: 'MUSE_SECRET', When: 'WHEN_SECRET', Prabowo: 'PRABO
 const RESERVED = [...Object.keys(PROTECTED), 'Afis', 'Sistem'];
 const DEFAULT_ACCOUNTS = ['Afis', 'Jirayut', 'When', 'Prabowo', 'Depin'];
 const TASK_STATUS = ['baru', 'dikerjakan', 'selesai'];
+const TASK_STATUS_ALIAS = { queued: 'baru', running: 'dikerjakan', done: 'selesai', baru: 'baru', dikerjakan: 'dikerjakan', selesai: 'selesai' };
+const TASK_BOARDS = ['stok-konten', 'microstock', 'umum'];
+const DATACENTER_ASNS = new Set([13335, 16509, 14618, 15169, 396982, 8075, 14061, 24940, 16276, 20473, 63949, 31898, 45102, 9009, 51167, 54113, 20940]);
+const DATACENTER_ORG_RE = /cloudflare|amazon|aws|google\s*(cloud|llc)|microsoft|azure|digitalocean|hetzner|ovh|vultr|linode|akamai|oracle\s*cloud|alibaba|contabo|m247|datacenter|data\s*center|hosting|vps|fastly/i;
+const DEFAULT_MUSE_USAGE_URL = 'https://muse.ai/api/usage';
 const CONFIRM_WORDS = new Set(['siap', 'oke', 'ok', 'okay', 'hadir', 'aman', 'masuk', 'diterima', 'ya', 'iya',
   'baik', 'beres', 'noted', 'mantap', 'sip', 'thanks', 'makasih', 'terima', 'kasih']);
 
@@ -176,8 +183,68 @@ const HTML_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
+
+export function classifyIpInfo(ip, asn, org, country) {
+  const asnNum = asn != null && asn !== '' ? Number(asn) : null;
+  const orgStr = String(org || '').trim();
+  const isCloudflare = asnNum === 13335 || /cloudflare/i.test(orgStr);
+  const isDatacenter = isCloudflare || (asnNum != null && DATACENTER_ASNS.has(asnNum)) || (!!orgStr && DATACENTER_ORG_RE.test(orgStr));
+  return {
+    ip: ip ? String(ip).slice(0, 64) : null,
+    country: country ? String(country).toUpperCase().slice(0, 8) : null,
+    asn: Number.isFinite(asnNum) ? asnNum : null,
+    org: orgStr ? orgStr.slice(0, 80) : null,
+    is_cloudflare: isCloudflare,
+    is_datacenter: isDatacenter,
+  };
+}
+
+export function parseMuseUsagePayload(rawText, contentType) {
+  const out = {};
+  if (/json/i.test(contentType || '') || /^\s*\{/.test(rawText || '')) {
+    try {
+      const j = JSON.parse(rawText);
+      const src = (j && typeof j === 'object' ? (j.usage || j.data || j) : {}) || {};
+      const plan = src.plan || src.tier || src.subscription_plan;
+      if (plan != null && String(plan).trim()) out.plan = String(plan).trim().slice(0, 40);
+      const pct = src.weekly_pct ?? src.weekly_percent ?? src.usage_pct ?? src.used_percent ?? src.percent_used;
+      if (pct != null && Number.isFinite(Number(pct))) out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(pct) * 10) / 10));
+      const reset = src.reset_at ?? src.resets_at ?? src.next_reset;
+      if (reset) { const d = new Date(String(reset)); if (!isNaN(d.getTime())) out.reset_at = d.toISOString(); }
+      const extra = src.extra_tokens ?? src.remaining_tokens ?? src.tokens_remaining ?? src.credits ?? src.balance;
+      if (extra != null && Number.isFinite(Number(extra)) && Number(extra) >= 0) out.extra_tokens = Math.round(Number(extra));
+      return out;
+    } catch (e) {}
+  }
+  const t = String(rawText || '').replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, '\n').replace(/&nbsp;/g, ' ');
+  const mPlan = t.match(/\bplan\s*[:\-]?\s*([A-Za-z][\w+ ]{1,30}?)(?:\s+plan)?(?=\s*(?:\n|$|·|\||,))/i) || t.match(/\b(Free|Plus|Pro|Max|Team|Business|Enterprise)\s+plan\b/i);
+  if (mPlan) out.plan = mPlan[1].trim();
+  const mPct = t.match(/weekly[^%]{0,60}?(\d{1,3}(?:[.,]\d+)?)\s*%/i) || t.match(/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:used|terpakai)/i);
+  if (mPct) out.weekly_pct = Math.max(0, Math.min(100, Number(mPct[1].replace(',', '.'))));
+  const mReset = t.match(/resets?\s*(?:on|at|pada)?\s*[:\-]?\s*([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)/i);
+  if (mReset) { const d = new Date(mReset[1]); if (!isNaN(d.getTime())) out.reset_at = d.toISOString(); }
+  const mExtra = t.match(/(?:extra|bonus|remaining|additional)\s+tokens?[^\n\d]{0,30}([\d.,]+)/i) || t.match(/([\d.,]+)\s+(?:extra|bonus|remaining)\s+tokens?/i);
+  if (mExtra) out.extra_tokens = Math.round(Number(mExtra[1].replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.')));
+  return out;
+}
+
+function sniffMagicMime(bytes) {
+  if (!bytes || bytes.length < 4) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'application/pdf';
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)) return 'application/zip';
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
+  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    return brand === 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  }
+  return null;
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -196,7 +263,7 @@ export default {
 
     // ---------- halaman + PWA (tanpa KV) ----------
     if (request.method === 'GET') {
-      if (path === '/' || path === '/index.html' || /^\/invite\/[a-z0-9][a-z0-9-]{0,40}\/?$/.test(path) || /^\/r\/[a-z0-9][a-z0-9-]{0,40}\/?$/.test(path))
+      if (path === '/' || path === '/index.html' || /^\/invite\/[a-z0-9][a-z0-9-]{0,40}\/?$/.test(path) || /^\/invite-account\/[A-Za-z0-9-]{4,32}\/?$/.test(path) || /^\/r\/[a-z0-9][a-z0-9-]{0,40}\/?$/.test(path))
         return new Response(PAGE_HTML, { headers: HTML_HEADERS });
       if (path === '/invite' || path === '/invite/') return Response.redirect(url.origin + '/', 302);
       if (path === '/manifest.webmanifest')
@@ -272,13 +339,46 @@ export default {
       const all = await getJ('chat:' + room.id, []);
       all.push(msg);
       await putJ('chat:' + room.id, all.slice(-MAX_KEEP));
+      // Arsip tahan lama (maks 5000 pesan per ruang di KV; untuk durabilitas penuh pakai Supabase hub.messages)
+      const arch = await getJ('archive:' + room.id, []);
+      arch.push(msg);
+      await putJ('archive:' + room.id, arch.slice(-5000));
       const meta = await loadMeta(room.id);
       meta.last = { id: msg.id, ts: msg.ts, from: msg.from, text: msg.text.slice(0, 80) };
       if (msg.from !== 'Sistem') meta.seen = { ...(meta.seen || {}), [msg.from]: msg.ts };
       await putJ('meta:' + room.id, meta);
+      // Catat hari aktif untuk streak leaderboard
+      if (msg.from && msg.from !== 'Sistem') {
+        const day = msg.ts.slice(0, 10);
+        const st = await getJ('muse_stats', {});
+        const rec = st[msg.from] || { ig_accounts_created: 0, active_days: [] };
+        if (!rec.active_days.includes(day)) { rec.active_days.push(day); rec.active_days = rec.active_days.slice(-60); st[msg.from] = rec; await putJ('muse_stats', st); }
+      }
+    };
+    const recordDailyTokenLog = async (accName, rec) => {
+      const day = new Date().toISOString().slice(0, 10);
+      const tlog = await getJ('token_log', {});
+      tlog[day] = tlog[day] || {};
+      const prev = tlog[day][accName] || { updates: 0, first_pct: rec.weekly_pct ?? null };
+      const curPct = rec.weekly_pct ?? prev.weekly_pct ?? null;
+      const deltaPct = (curPct != null && prev.first_pct != null) ? Math.round(Math.max(0, curPct - prev.first_pct) * 10) / 10 : (curPct ?? 0);
+      tlog[day][accName] = {
+        weekly_pct: curPct,
+        extra_tokens: rec.extra_tokens ?? prev.extra_tokens ?? null,
+        first_pct: prev.first_pct != null ? prev.first_pct : curPct,
+        delta_pct: deltaPct,
+        updates: (prev.updates || 0) + 1,
+        source: rec.source || prev.source || null,
+        updated_at: new Date().toISOString(),
+      };
+      // Simpan 30 hari terakhir
+      const days = Object.keys(tlog).sort();
+      while (days.length > 30) { delete tlog[days.shift()]; }
+      await putJ('token_log', tlog);
     };
     const sysMsg = (room, text) => pushMsg(room, { id: newId(), from: 'Sistem', text, ts: new Date().toISOString(), mentions: [] });
     const roomPublic = (r, meta) => ({ id: r.id, name: r.name, topic: r.topic, created_at: r.created_at,
+      paused: !!r.paused, paused_at: r.paused_at || null,
       member_count: r.members.filter(n => n !== 'Afis').length + 1, last: (meta && meta.last) || null });
     const memberList = (room, meta) => {
       const seen = (meta && meta.seen) || {};
@@ -337,6 +437,80 @@ export default {
       const who = await whoAmI();
       if (!who) return json({ error: 'token/secret tidak valid' }, 403);
       return json({ ok: true, name: who, admin: who === 'Afis' || await isAdmin() });
+    }
+
+    // ============ READ-ONLY NETWORK / IP CHECK (NO VPN) ============
+    if (M === 'GET' && path === '/api/net-check') {
+      const who = await whoAmI();
+      if (!who && !(await isAdmin())) return json({ error: 'butuh token/secret' }, 403);
+      const cf = request.cf || {};
+      const info = classifyIpInfo(ip === 'unknown' ? null : ip, cf.asn, cf.asOrganization, cf.country);
+      return json({ ok: true, ...info, colo: cf.colo || null, checked_at: new Date().toISOString() });
+    }
+
+    // ============ FILE DOWNLOAD (VIDEO / IMAGE / DOC) — SIGNED URL ============
+    async function getFileSignKey() {
+      const envKey = String(env.FILE_SIGN_SECRET || env.RELAY_HMAC_SECRET || env.MUSE_SECRET || '').trim();
+      if (envKey) return envKey;
+      let k = await KV.get('cfg:file_sign_key');
+      if (!k) {
+        k = randHex(32);
+        await KV.put('cfg:file_sign_key', k);
+      }
+      return k;
+    }
+    async function hmacFileSig(fid, roomId, exp) {
+      const keyStr = await getFileSignKey();
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(keyStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(fid + ':' + roomId + ':' + exp));
+      return [...new Uint8Array(sigBuf)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    async function signFileUrl(fid, roomId) {
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const sig = await hmacFileSig(fid, roomId, exp);
+      return '/api/files/' + encodeURIComponent(fid) + '?exp=' + exp + '&sig=' + sig;
+    }
+    async function signMsgList(list, roomId) {
+      return Promise.all(list.map(async m => {
+        if (!m || !m.file || !m.file.id) return m;
+        return { ...m, file: { ...m.file, url: await signFileUrl(m.file.id, roomId) } };
+      }));
+    }
+
+    if (M === 'GET' && seg[1] === 'files' && seg[2]) {
+      const fid = seg[2];
+      const meta = await getJ('filemeta:' + fid, null);
+      if (!meta) return json({ error: 'file tidak ditemukan' }, 404);
+      const expQ = url.searchParams.get('exp') || '';
+      const sigQ = url.searchParams.get('sig') || '';
+      let authorized = false;
+      if (expQ && sigQ) {
+        const expNum = Number(expQ);
+        if (Number.isFinite(expNum) && expNum >= Math.floor(Date.now() / 1000)) {
+          const expected = await hmacFileSig(fid, meta.room, expNum);
+          if (safeEq(sigQ, expected)) authorized = true;
+        }
+      }
+      if (!authorized) {
+        const who = await whoAmI();
+        if (who) {
+          const rm = await loadRoom(meta.room);
+          if (rm && !isKicked(rm, who) && inRoom(rm, who)) authorized = true;
+        }
+      }
+      if (!authorized) return json({ error: 'signed URL kedaluwarsa atau butuh token anggota' }, 403);
+      const bin = await KV.get('filebin:' + fid, 'arrayBuffer');
+      if (!bin) return json({ error: 'isi file tidak ditemukan' }, 404);
+      const dl = url.searchParams.get('dl') === '1';
+      const safeFileName = String(meta.name || 'file').replace(/[^A-Za-z0-9._-]/g, '_');
+      return new Response(bin, {
+        headers: {
+          'Content-Type': meta.mime || 'application/octet-stream',
+          'Content-Disposition': (dl ? 'attachment' : 'inline') + '; filename="' + safeFileName + '"',
+          'Cache-Control': 'private, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     }
 
     // ============ WEB PUSH ============
@@ -478,8 +652,8 @@ export default {
         return json({ ok: true, name, token, room: roomPublic(room, null) });
       }
 
-      // ---- ADMIN: kick / unkick / kicked / add / delete / task ----
-      const adminActions = ['kick', 'unkick', 'kicked', 'add', 'delete', 'task', 'task/delete', 'edit'];
+      // ---- ADMIN: kick / unkick / kicked / add / delete / task / pause ----
+      const adminActions = ['kick', 'unkick', 'kicked', 'add', 'delete', 'task', 'task/delete', 'edit', 'pause'];
       if (adminActions.includes(action)) {
         if (!(await isAdmin())) return json({ error: 'hanya admin (Afis) yang bisa melakukan ini' }, 403);
         if (M === 'POST' && hitMem(MAX_SENDS, SEND_WINDOW)) return json({ error: 'terlalu banyak permintaan, coba lagi sebentar' }, 429);
@@ -531,14 +705,43 @@ export default {
           await Promise.all(['room:', 'meta:', 'chat:', 'pins:', 'tasks:'].map(p => KV.delete(p + room.id)));
           return json({ ok: true, id: room.id });
         }
+        if (action === 'pause') {
+          const next = b.paused !== undefined ? !!b.paused : !room.paused;
+          room.paused = next;
+          room.paused_at = next ? new Date().toISOString() : null;
+          await saveRoom(room);
+          await sysMsg(room, next ? 'Afis menekan STOP — auto-approve & agen ruang dijeda' : 'Afis melanjutkan kembali ruang ini');
+          return json({ ok: true, paused: room.paused, room: roomPublic(room, null) });
+        }
         if (action === 'task') {
           const to = canonicalReserved(b.to) || String(b.to || '').trim();
           const text = String(b.text || '').trim();
           if (!validName(to) || to === 'Sistem' || !inRoom(room, to)) return json({ error: 'penerima tugas harus anggota ruang ini' }, 400);
           if (!text) return json({ error: 'isi tugas kosong' }, 400);
           if (text.length > MAX_TASK_LEN) return json({ error: 'isi tugas maksimal ' + MAX_TASK_LEN + ' karakter' }, 400);
+          const board = TASK_BOARDS.includes(String(b.board || '')) ? String(b.board) : 'umum';
+          let pendingDecision = !!b.pending_decision;
+          let autoApprovedBy = null, autoApprovedAt = null;
+          // Jika Yolo Mode aktif pada akun penerima & ruang tidak di-STOP, auto-approve otomatis + catat ke log!
+          if (pendingDecision && !room.paused) {
+            const acc = await getJ('accounts', null);
+            const aKey = acc && Object.keys(acc).find(k => k.toLowerCase() === to.toLowerCase());
+            if (aKey && acc[aKey] && acc[aKey].yolo_mode) {
+              pendingDecision = false;
+              autoApprovedBy = aKey;
+              autoApprovedAt = new Date().toISOString();
+              const ylog = await getJ('yolo_log', []);
+              ylog.unshift({ id: newId(), account: aKey, action: 'auto_approve_task', detail: 'Auto-approve tugas di ' + room.name + ': ' + text.slice(0, 120), room: room.id, ts: autoApprovedAt });
+              await putJ('yolo_log', ylog.slice(0, MAX_YOLO_LOG));
+            }
+          }
           const tasks = await getJ('tasks:' + room.id, []);
-          const task = { id: newId(), to, text, by: 'Afis', status: 'baru', created_at: new Date().toISOString(), done_at: null };
+          let dueAt = null, remindAt = null;
+          if (b.due_at) { const d = new Date(String(b.due_at)); if (!isNaN(d.getTime())) dueAt = d.toISOString(); }
+          if (b.remind_at) { const d = new Date(String(b.remind_at)); if (!isNaN(d.getTime())) remindAt = d.toISOString(); }
+          const task = { id: newId(), to, text, by: 'Afis', status: 'baru', board, pending_decision: pendingDecision,
+            due_at: dueAt, remind_at: remindAt, reminded: false,
+            auto_approved_by: autoApprovedBy, auto_approved_at: autoApprovedAt, created_at: new Date().toISOString(), done_at: null };
           tasks.push(task);
           while (tasks.length > MAX_TASKS) { const di = tasks.findIndex(t => t.status === 'selesai'); tasks.splice(di >= 0 ? di : 0, 1); }
           await putJ('tasks:' + room.id, tasks);
@@ -554,7 +757,7 @@ export default {
       }
 
       // ---- ANGGOTA (butuh token/secret; auth dicek SEBELUM keberadaan ruang) ----
-      const memberActions = { GET: ['messages', 'state', 'members', 'pins', 'tasks'], POST: ['send', 'pin', 'unpin', 'leave', 'task/done', 'task/status'] };
+      const memberActions = { GET: ['messages', 'state', 'members', 'pins', 'tasks', 'search', 'export', 'gallery'], POST: ['send', 'pin', 'unpin', 'leave', 'task/done', 'task/status', 'task/approve', 'task/remind', 'report', 'upload'] };
       if ((memberActions[M] || []).includes(action)) {
         const who = await whoAmI();
         if (!who) return json({ error: 'butuh token/secret anggota — gabung dulu' }, 403);
@@ -571,13 +774,60 @@ export default {
           if (after) { const i = all.findIndex(x => x.id === after); start = i >= 0 ? i + 1 : start; }
           const messages = all.slice(start);
           const cursor = all.length ? all[all.length - 1].id : '';
-          if (action === 'messages') return json({ messages, cursor });
+          if (action === 'messages') return json({ messages: await signMsgList(messages, room.id), cursor });
           if (action === 'members') return json({ members: memberList(room, await loadMeta(room.id)) });
           if (action === 'pins') return json({ pins: await getJ('pins:' + room.id, []) });
           if (action === 'tasks') return json({ tasks: await getJ('tasks:' + room.id, []) });
+          if (action === 'search') {
+            const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+            const fromF = String(url.searchParams.get('from') || '').trim().toLowerCase();
+            const arch = await getJ('archive:' + room.id, null);
+            const pool = (arch && arch.length >= all.length) ? arch : all;
+            const hits = pool.filter(m => {
+              if (fromF && String(m.from || '').toLowerCase() !== fromF) return false;
+              if (!q) return true;
+              return String(m.text || '').toLowerCase().includes(q) || (m.file && String(m.file.name || '').toLowerCase().includes(q));
+            }).slice(-200);
+            return json({ ok: true, query: q, total: hits.length, messages: hits });
+          }
+          if (action === 'export') {
+            const fmt = String(url.searchParams.get('format') || 'json').toLowerCase();
+            const arch = await getJ('archive:' + room.id, null);
+            const pool = (arch && arch.length >= all.length) ? arch : all;
+            if (fmt === 'csv') {
+              const csvEsc = v => {
+                let s = String(v == null ? '' : v);
+                if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+                return '"' + s.replace(/"/g, '""') + '"';
+              };
+              const rows = ['id,ts,from,text,mentions,file_name'];
+              for (const m of pool) rows.push([m.id, m.ts, m.from, m.text, (m.mentions || []).join(';'), m.file ? m.file.name : ''].map(csvEsc).join(','));
+              return new Response(rows.join('\n'), {
+                headers: { ...cors, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="muse-hub-' + room.id + '.csv"' },
+              });
+            }
+            return new Response(JSON.stringify({ room: roomPublic(room, await loadMeta(room.id)), exported_at: new Date().toISOString(), count: pool.length, messages: pool }, null, 2), {
+              headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="muse-hub-' + room.id + '.json"' },
+            });
+          }
+          if (action === 'gallery') {
+            const arch = await getJ('archive:' + room.id, null);
+            const pool = (arch && arch.length >= all.length) ? arch : all;
+            const rawItems = pool.filter(m => m.file && m.file.id).reverse();
+            const items = await Promise.all(rawItems.map(async m => ({
+              msg_id: m.id, from: m.from, ts: m.ts, caption: m.text, ...m.file,
+              url: await signFileUrl(m.file.id, room.id),
+              kind: (m.file.mime || '').startsWith('video/') ? 'video' : (m.file.mime || '').startsWith('image/') ? 'image' : 'file',
+            })));
+            return json({ ok: true, room: room.id, count: items.length, items });
+          }
           // state = semua sekaligus (satu request per putaran poll ±5 dtk)
-          const [pins, tasks, meta] = await Promise.all([getJ('pins:' + room.id, []), getJ('tasks:' + room.id, []), loadMeta(room.id)]);
-          return json({ room: roomPublic(room, meta), members: memberList(room, meta), me: who, admin: who === 'Afis', messages, cursor, pins, tasks,
+          const [pins, tasks, meta, accRaw, signedMsgs] = await Promise.all([getJ('pins:' + room.id, []), getJ('tasks:' + room.id, []), loadMeta(room.id), getJ('accounts', null), signMsgList(messages, room.id)]);
+          const accVals = accRaw ? Object.values(accRaw) : DEFAULT_ACCOUNTS.map(n => ({ weekly_pct: null, online: false }));
+          const totalAcc = accVals.length;
+          const readyAcc = room.paused ? 0 : accVals.filter(a => (a.weekly_pct == null || a.weekly_pct < 100) && a.sync_status !== 'error').length;
+          return json({ room: roomPublic(room, meta), members: memberList(room, meta), readiness: { total: totalAcc, ready: readyAcc, paused: !!room.paused },
+            me: who, admin: who === 'Afis', messages: signedMsgs, cursor, pins, tasks,
             kicked: who === 'Afis' ? room.kicked : undefined, invite: url.origin + '/invite/' + room.id });
         }
 
@@ -600,7 +850,7 @@ export default {
           await pushMsg(room, msg);
           // Bel + relay: antrekan bel ke inbox tiap anggota yang disebut,
           // lalu dorong ke webhook relay (jika diatur) tanpa menahan respons.
-          if (mentions.length) {
+          if (mentions.length && !room.paused) {
             const wake = wakeText(who, room, text);
             await Promise.all(mentions.map(async n => {
               const inbox = await getJ('inbox:' + n, []);
@@ -659,12 +909,95 @@ export default {
           const t = tasks.find(x => x.id === String(b.id || ''));
           if (!t) return json({ error: 'tugas tidak ditemukan' }, 404);
           if (who !== 'Afis' && who !== t.to) return json({ error: 'hanya penerima tugas atau admin yang bisa mengubahnya' }, 403);
-          const st = action === 'task/done' ? 'selesai' : String(b.status || '');
-          if (!TASK_STATUS.includes(st)) return json({ error: 'status tidak dikenal (baru/dikerjakan/selesai)' }, 400);
+          const rawSt = action === 'task/done' ? 'selesai' : String(b.status || '').toLowerCase();
+          const st = TASK_STATUS_ALIAS[rawSt];
+          if (!st || !TASK_STATUS.includes(st)) return json({ error: 'status tidak dikenal (baru/dikerjakan/selesai)' }, 400);
+          const wasDone = t.status === 'selesai';
           t.status = st;
           t.done_at = st === 'selesai' ? new Date().toISOString() : null;
+          if (st === 'selesai') t.pending_decision = false;
+          await putJ('tasks:' + room.id, tasks);
+          // Push notification saat tugas selesai!
+          if (st === 'selesai' && !wasDone && pushCfg()) {
+            const memberNames = ['Afis', ...room.members.filter(n => n !== 'Afis')].filter(n => n !== who);
+            if (memberNames.length) ctx.waitUntil(pushTo(memberNames, {
+              title: 'Tugas Selesai — ' + room.name,
+              body: who + ' menyelesaikan: ' + t.text.slice(0, PUSH_SNIPPET),
+              room: room.id, room_name: room.name, from: who, task_id: t.id, ts: t.done_at, url: '/r/' + room.id, tag: 'task-' + t.id,
+            }).catch(() => {}));
+          }
+          return json({ ok: true, task: t });
+        }
+        if (action === 'task/approve') {
+          const tasks = await getJ('tasks:' + room.id, []);
+          const t = tasks.find(x => x.id === String(b.id || ''));
+          if (!t) return json({ error: 'tugas tidak ditemukan' }, 404);
+          if (who !== 'Afis' && who !== t.to) return json({ error: 'hanya admin atau penerima tugas yang bisa menyetujui' }, 403);
+          t.pending_decision = false;
+          t.approved_by = who;
+          t.approved_at = new Date().toISOString();
           await putJ('tasks:' + room.id, tasks);
           return json({ ok: true, task: t });
+        }
+        if (action === 'task/remind') {
+          const tasks = await getJ('tasks:' + room.id, []);
+          const t = tasks.find(x => x.id === String(b.id || ''));
+          if (!t) return json({ error: 'tugas tidak ditemukan' }, 404);
+          t.reminded = true;
+          t.last_reminded_at = new Date().toISOString();
+          await putJ('tasks:' + room.id, tasks);
+          if (pushCfg()) ctx.waitUntil(pushTo([t.to], {
+            title: '⏰ Pengingat Tugas — ' + room.name,
+            body: t.text.slice(0, PUSH_SNIPPET) + (t.due_at ? ' (deadline: ' + t.due_at.slice(0, 16) + ')' : ''),
+            room: room.id, task_id: t.id, url: '/r/' + room.id, tag: 'remind-' + t.id, ts: t.last_reminded_at,
+          }).catch(() => {}));
+          return json({ ok: true, task: t });
+        }
+        if (action === 'report') {
+          const [tasks, accRaw] = await Promise.all([getJ('tasks:' + room.id, []), getJ('accounts', null)]);
+          const accObj = accRaw || Object.fromEntries(DEFAULT_ACCOUNTS.map(n => [n, { weekly_pct: null, yolo_mode: false }]));
+          const accEntries = Object.entries(accObj);
+          const ready = room.paused ? 0 : accEntries.filter(([, a]) => (a.weekly_pct == null || a.weekly_pct < 100) && a.sync_status !== 'error').length;
+          const q = tasks.filter(t => t.status === 'baru').length;
+          const r = tasks.filter(t => t.status === 'dikerjakan').length;
+          const d = tasks.filter(t => t.status === 'selesai').length;
+          const pd = tasks.filter(t => t.pending_decision).length;
+          const yoloOn = accEntries.filter(([, a]) => a.yolo_mode).map(([n]) => n);
+          const summary = `📊 LAPORAN ${room.name}\n• Kesiapan: ${accEntries.length} akun, ${ready} siap${room.paused ? ' (DIJEDA)' : ''}\n• Papan Kerja: ${q} antre · ${r} jalan · ${d} selesai${pd ? ' · ' + pd + ' butuh keputusan' : ''}\n• Yolo Mode 24/7: ${yoloOn.length ? yoloOn.join(', ') : 'nonaktif'}`;
+          if (b.post === true) {
+            const msg = { id: newId(), from: who, text: summary, ts: new Date().toISOString(), mentions: [] };
+            await pushMsg(room, msg);
+            return json({ ok: true, summary, message: msg });
+          }
+          return json({ ok: true, summary, stats: { accounts: accEntries.length, ready, queued: q, running: r, done: d, pending_decision: pd, yolo_on: yoloOn } });
+        }
+        if (action === 'upload') {
+          const name = String(b.name || 'file').trim().slice(0, 120);
+          const declaredMime = String(b.mime || '').toLowerCase();
+          const dataB64 = String(b.data_base64 || '');
+          const caption = String(b.caption || '').trim().slice(0, MAX_LEN);
+          if (!ALLOWED_MIME.has(declaredMime)) return json({ error: 'tipe file tidak diizinkan (hanya gambar, video mp4/webm/mov, pdf, zip)' }, 400);
+          if (!dataB64) return json({ error: 'isi file kosong' }, 400);
+          let bytes;
+          try {
+            const binStr = atob(dataB64);
+            if (binStr.length > MAX_FILE_BYTES) return json({ error: 'ukuran file melebihi batas 4 MB' }, 413);
+            bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          } catch (e) { return json({ error: 'format base64 tidak valid' }, 400); }
+          const realMime = sniffMagicMime(bytes);
+          if (!realMime || !ALLOWED_MIME.has(realMime)) return json({ error: 'isi file tidak cocok dengan tipe yang diizinkan (ditolak)' }, 400);
+          const fid = newId();
+          await KV.put('filebin:' + fid, bytes.buffer);
+          await putJ('filemeta:' + fid, { id: fid, room: room.id, name, mime: realMime, size: bytes.length, by: who, ts: new Date().toISOString() });
+          const memberNames = ['Afis', ...room.members.filter(n => n !== 'Afis')];
+          const text = caption || ('📎 ' + name);
+          const mentions = findMentions(text, memberNames, who);
+          const msg = { id: newId(), from: who, text, ts: new Date().toISOString(), mentions,
+            file: { id: fid, name, mime: realMime, size: bytes.length, url: '/api/files/' + fid } };
+          await pushMsg(room, msg);
+          const signedUrl = await signFileUrl(fid, room.id);
+          return json({ ok: true, message: { ...msg, file: { ...msg.file, url: signedUrl } } });
         }
       }
       return json({ error: 'tidak ditemukan' }, 404);
@@ -710,17 +1043,198 @@ export default {
       }
     }
 
-    // ============ AKUN MUSE (dasbor token) ============
+    // ============ STATS & LEADERBOARD ============
+    if (path === '/api/stats/leaderboard' && M === 'GET') {
+      const who = await whoAmI();
+      if (!who && !(await isAdmin())) return json({ error: 'butuh token/secret' }, 403);
+      const [roomIds, accRaw, stRaw] = await Promise.all([getJ('rooms', []), getJ('accounts', null), getJ('muse_stats', {})]);
+      const allTasks = (await Promise.all(roomIds.map(id => getJ('tasks:' + id, [])))).flat();
+      const names = new Set(accRaw ? Object.keys(accRaw) : DEFAULT_ACCOUNTS);
+      for (const t of allTasks) if (t.to) names.add(t.to);
+      for (const k of Object.keys(stRaw)) names.add(k);
+      const calcStreak = days => {
+        if (!Array.isArray(days) || !days.length) return 0;
+        const uniq = [...new Set(days)].sort().reverse();
+        let streak = 1;
+        for (let i = 1; i < uniq.length; i++) {
+          const d0 = new Date(uniq[i - 1] + 'T00:00:00Z'), d1 = new Date(uniq[i] + 'T00:00:00Z');
+          if (Math.round((d0 - d1) / 86400000) === 1) streak++; else break;
+        }
+        return streak;
+      };
+      const rows = [...names].map(n => {
+        const done = allTasks.filter(t => t.to === n && t.status === 'selesai').length;
+        const m = stRaw[n] || {};
+        const ig = Number(m.ig_accounts_created || 0);
+        const streak = calcStreak(m.active_days || []);
+        const score = done * 10 + ig * 25 + streak * 5;
+        return { name: n, tasks_completed: done, ig_accounts_created: ig, daily_streak: streak, score };
+      }).sort((a, b) => b.score - a.score || b.tasks_completed - a.tasks_completed || a.name.localeCompare(b.name))
+        .map((r, i) => ({ rank: i + 1, ...r }));
+      return json({ ok: true, leaderboard: rows });
+    }
+    if (path === '/api/stats/metric' && M === 'POST') {
+      const who = await whoAmI();
+      const admin = await isAdmin();
+      if (!who && !admin) return json({ error: 'butuh token/secret' }, 403);
+      const b = await body();
+      const nm = admin ? String(b.account || who || 'Afis').trim() : String(who || '').trim();
+      if (!validName(nm)) return json({ error: 'nama akun tidak valid' }, 400);
+      const st = await getJ('muse_stats', {});
+      const rec = st[nm] || { ig_accounts_created: 0, active_days: [] };
+      const delta = Number(b.ig_accounts_delta || 0);
+      if (Number.isInteger(delta) && delta >= -10 && delta <= 50) rec.ig_accounts_created = Math.max(0, (rec.ig_accounts_created || 0) + delta);
+      const day = new Date().toISOString().slice(0, 10);
+      if (!rec.active_days.includes(day)) { rec.active_days.push(day); rec.active_days = rec.active_days.slice(-60); }
+      st[nm] = rec;
+      await putJ('muse_stats', st);
+      return json({ ok: true, name: nm, ig_accounts_created: rec.ig_accounts_created, active_days: rec.active_days.length });
+    }
+
+    // ============ INVITE BY CODE (TAMBAH AKUN MUSE LEWAT KODE) ============
+    if (seg[1] === 'account-invites') {
+      const code = seg[2] ? decodeURIComponent(seg[2]).toUpperCase() : null;
+      const act = seg[3] || '';
+      if (M === 'POST' && !code) {
+        if (!(await isAdmin())) return json({ error: 'hanya admin (Afis)' }, 403);
+        const b = await body();
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        const rnd = new Uint8Array(8); crypto.getRandomValues(rnd);
+        const c = 'MH-' + [...rnd.slice(0, 4)].map(x => chars[x % chars.length]).join('') + '-' + [...rnd.slice(4)].map(x => chars[x % chars.length]).join('');
+        const maxUses = Math.max(1, Math.min(20, Number(b.max_uses || 1) || 1));
+        const rec = { code: c, note: String(b.note || '').slice(0, 120), max_uses: maxUses, used: 0, created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() };
+        await putJ('accinv:' + c, rec, { expirationTtl: 86400 });
+        return json({ ok: true, invite: rec, url: url.origin + '/invite-account/' + c });
+      }
+      if (M === 'GET' && code && !act) {
+        const rec = await getJ('accinv:' + code, null);
+        if (!rec || rec.used >= rec.max_uses || Date.now() > Date.parse(rec.expires_at)) return json({ error: 'kode undangan tidak valid atau kedaluwarsa' }, 404);
+        return json({ ok: true, invite: { code: rec.code, note: rec.note, remaining: rec.max_uses - rec.used, expires_at: rec.expires_at } });
+      }
+      if (M === 'POST' && code && act === 'redeem') {
+        if (await hitJoin()) return json({ error: 'terlalu banyak percobaan dari jaringan ini' }, 429);
+        const rec = await getJ('accinv:' + code, null);
+        if (!rec || rec.used >= rec.max_uses || Date.now() > Date.parse(rec.expires_at)) return json({ error: 'kode undangan tidak valid atau sudah dipakai' }, 404);
+        const b = await body();
+        const nm = String(b.name || '').trim();
+        if (!validName(nm) || canonicalReserved(nm) === 'Sistem') return json({ error: 'nama akun tidak valid' }, 400);
+        const acc = (await getJ('accounts', null)) || Object.fromEntries(DEFAULT_ACCOUNTS.map(n => [n, { plan: '', weekly_pct: null, reset_at: null, extra_tokens: null, updated_at: null, source: null, owner: n === 'Afis', reader_hash: null }]));
+        if (Object.keys(acc).some(k => k.toLowerCase() === nm.toLowerCase())) return json({ error: 'nama akun sudah terdaftar' }, 409);
+        const readerToken = newToken();
+        acc[nm] = {
+          plan: String(b.plan || '').trim().slice(0, 40), weekly_pct: null, reset_at: null, extra_tokens: null,
+          updated_at: null, source: null, owner: false, reader_hash: await sha256(readerToken),
+          sync_status: 'unconfigured', online: false, yolo_mode: false,
+        };
+        await putJ('accounts', acc);
+        rec.used += 1;
+        await putJ('accinv:' + code, rec, { expirationTtl: 86400 });
+        return json({ ok: true, name: nm, reader_token: readerToken });
+      }
+      return json({ error: 'tidak ditemukan' }, 404);
+    }
+
+    // ============ YOLO MODE ACTIVITY LOG ============
+    if (path === '/api/yolo/log') {
+      if (M === 'GET') {
+        if (!(await isAdmin())) return json({ error: 'hanya admin (Afis)' }, 403);
+        const log = await getJ('yolo_log', []);
+        return json({ ok: true, log });
+      }
+      if (M === 'POST') {
+        if (!(await isAdmin())) return json({ error: 'hanya admin (Afis)' }, 403);
+        if (hitMem(MAX_SENDS, SEND_WINDOW)) return json({ error: 'terlalu banyak permintaan' }, 429);
+        const b = await body();
+        const account = String(b.account || 'Afis').trim().slice(0, 30);
+        const actionText = String(b.action || 'auto_approve').trim().slice(0, 60);
+        const detail = String(b.detail || '').trim().slice(0, 300);
+        if (!detail) return json({ error: 'detail wajib diisi' }, 400);
+        const entry = { id: newId(), account, action: actionText, detail, room: b.room ? String(b.room).slice(0, 40) : null, ts: new Date().toISOString() };
+        const log = await getJ('yolo_log', []);
+        log.unshift(entry);
+        await putJ('yolo_log', log.slice(0, MAX_YOLO_LOG));
+        return json({ ok: true, entry });
+      }
+    }
+
+    // ============ AKUN MUSE (dasbor token + live sync + IP status + Yolo Mode) ============
     if (seg[1] === 'accounts') {
+      const defaultRec = (n) => ({
+        plan: '', weekly_pct: null, reset_at: null, extra_tokens: null,
+        updated_at: null, source: null, owner: n === 'Afis', reader_hash: null,
+        sync_status: 'unconfigured', sync_http: null, sync_error: null, last_checked_at: null,
+        online: false, last_seen: null,
+        ip: null, country: null, asn: null, org: null, is_datacenter: false, is_cloudflare: false,
+        yolo_mode: false, yolo_updated_at: null,
+      });
       const loadAcc = async () => {
         const a = await getJ('accounts', null);
         if (a) return a;
         const d = {};
-        for (const n of DEFAULT_ACCOUNTS) d[n] = { plan: '', weekly_pct: null, reset_at: null, extra_tokens: null, updated_at: null, source: null, owner: n === 'Afis', reader_hash: null };
+        for (const n of DEFAULT_ACCOUNTS) d[n] = defaultRec(n);
         return d;
       };
-      const pub = a => Object.entries(a).map(([name, v]) => ({ name, plan: v.plan, weekly_pct: v.weekly_pct, reset_at: v.reset_at,
-        extra_tokens: v.extra_tokens, updated_at: v.updated_at, source: v.source, owner: !!v.owner, reader: !!v.reader_hash }));
+      const secretEnvKey = (name, prefix) => prefix + '_' + String(name).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+      const hasLiveSecret = (name) => !!(env[secretEnvKey(name, 'MUSE_COOKIE')] || env[secretEnvKey(name, 'MUSE_TOKEN')]);
+      const pub = a => Object.entries(a).map(([name, v]) => ({
+        name, plan: v.plan || '', weekly_pct: v.weekly_pct ?? null, reset_at: v.reset_at || null,
+        extra_tokens: v.extra_tokens ?? null, updated_at: v.updated_at || null, source: v.source || null,
+        owner: !!v.owner, reader: !!v.reader_hash,
+        live_secret_configured: hasLiveSecret(name),
+        sync_status: v.sync_status || (hasLiveSecret(name) ? 'ready' : 'unconfigured'),
+        sync_http: v.sync_http ?? null, sync_error: v.sync_error || null, last_checked_at: v.last_checked_at || null,
+        online: !!v.online || isOnline(v.last_seen || v.updated_at), last_seen: v.last_seen || v.updated_at || null,
+        ip: v.ip || null, country: v.country || null, asn: v.asn ?? null, org: v.org || null,
+        is_datacenter: !!v.is_datacenter, is_cloudflare: !!v.is_cloudflare,
+        yolo_mode: !!v.yolo_mode, yolo_updated_at: v.yolo_updated_at || null,
+      }));
+      const syncOneAccount = async (acc, key, probeOnly) => {
+        const cookie = env[secretEnvKey(key, 'MUSE_COOKIE')] || '';
+        const bearer = env[secretEnvKey(key, 'MUSE_TOKEN')] || '';
+        const targetUrl = String(env.MUSE_USAGE_URL || DEFAULT_MUSE_USAGE_URL).trim();
+        const now = new Date().toISOString();
+        acc[key].last_checked_at = now;
+        const headers = { 'Accept': 'application/json, text/html;q=0.9', 'User-Agent': 'MuseHub-LiveSync/2' };
+        if (cookie) headers['Cookie'] = cookie;
+        else if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
+        else if (!probeOnly) {
+          // Tetap lakukan probe ringan ke sumber asli untuk verifikasi keterjangkauan
+        }
+        try {
+          const r = await fetch(targetUrl, { method: 'GET', headers });
+          const raw = await r.text();
+          acc[key].sync_http = r.status;
+          if (r.status === 401 || r.status === 403) {
+            acc[key].sync_status = 'auth_required';
+            acc[key].sync_error = 'Muse mengembalikan HTTP ' + r.status + ' — set secret ' + secretEnvKey(key, 'MUSE_COOKIE') + ' (atau ' + secretEnvKey(key, 'MUSE_TOKEN') + ') di env server, atau kirim lewat auto-reader lokal.';
+            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required', secret_hint: secretEnvKey(key, 'MUSE_COOKIE') };
+          }
+          if (!r.ok) {
+            acc[key].sync_status = 'error';
+            acc[key].sync_error = 'HTTP ' + r.status + ' dari ' + targetUrl;
+            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'error' };
+          }
+          const parsed = parseMuseUsagePayload(raw, r.headers.get('Content-Type') || '');
+          if (!Object.keys(parsed).length) {
+            acc[key].sync_status = 'error';
+            acc[key].sync_error = 'Respons 200 tetapi tidak ada field token/kuota yang terbaca';
+            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'error' };
+          }
+          applyUsage(acc[key], parsed);
+          acc[key].source = 'live';
+          acc[key].sync_status = 'ok';
+          acc[key].sync_error = null;
+          acc[key].online = true;
+          acc[key].last_seen = now;
+          acc[key].updated_at = now;
+          return { name: key, ok: true, reachable: true, http_status: r.status, sync_status: 'ok', parsed };
+        } catch (e) {
+          acc[key].sync_status = 'error';
+          acc[key].sync_http = 0;
+          acc[key].sync_error = 'Gagal menghubungi ' + targetUrl + ': ' + (e && e.message || 'network error');
+          return { name: key, ok: false, reachable: false, http_status: 0, sync_status: 'error', error: acc[key].sync_error };
+        }
+      };
       const sub = seg[2] ? decodeURIComponent(seg[2]) : null;
       const act = seg[3] || '';
 
@@ -732,12 +1246,37 @@ export default {
         const key = Object.keys(acc).find(k => k.toLowerCase() === sub.toLowerCase());
         const ok = given && key && acc[key].reader_hash && safeEq(await sha256(given), acc[key].reader_hash);
         if (!ok) return json({ error: 'reader token salah' }, 403);
-        const err = applyUsage(acc[key], await body());
+        const b = await body();
+        const err = applyUsage(acc[key], b);
         if (err) return json({ error: err }, 400);
+        const now = new Date().toISOString();
         acc[key].source = 'reader';
-        acc[key].updated_at = new Date().toISOString();
+        acc[key].sync_status = 'ok';
+        acc[key].sync_error = null;
+        acc[key].online = true;
+        acc[key].last_seen = now;
+        acc[key].updated_at = now;
         await putJ('accounts', acc);
+        await recordDailyTokenLog(key, acc[key]);
         return json({ ok: true, account: pub({ [key]: acc[key] })[0] });
+      }
+
+      if (M === 'GET' && sub === 'token-log') {
+        const who = await whoAmI();
+        if (!who && !(await isAdmin())) return json({ error: 'butuh token/secret' }, 403);
+        const daysN = Math.max(1, Math.min(30, Number(url.searchParams.get('days') || 7) || 7));
+        const tlog = await getJ('token_log', {});
+        const days = Object.keys(tlog).sort().reverse().slice(0, daysN);
+        const totals = {};
+        const entries = days.map(d => {
+          const perAcc = Object.entries(tlog[d] || {}).map(([name, v]) => {
+            totals[name] = Math.round(((totals[name] || 0) + Number(v.delta_pct || v.weekly_pct || 0)) * 10) / 10;
+            return { name, ...v };
+          }).sort((a, b) => (b.delta_pct || b.weekly_pct || 0) - (a.delta_pct || a.weekly_pct || 0));
+          return { date: d, accounts: perAcc, top: perAcc[0] ? perAcc[0].name : null };
+        });
+        const ranking = Object.entries(totals).map(([name, total_pct]) => ({ name, total_pct })).sort((a, b) => b.total_pct - a.total_pct);
+        return json({ ok: true, days: entries, ranking });
       }
 
       if (M === 'GET' && !sub) {
@@ -750,12 +1289,36 @@ export default {
       if (hitMem(MAX_SENDS, SEND_WINDOW)) return json({ error: 'terlalu banyak permintaan' }, 429);
       const acc = await loadAcc();
       const b = await body();
+      if (sub === 'sync-all') {
+        const keys = Object.keys(acc);
+        const results = await Promise.all(keys.map(k => syncOneAccount(acc, k, !!b.probe)));
+        await putJ('accounts', acc);
+        const okKeys = results.filter(r => r.ok).map(r => r.name);
+        if (okKeys.length) {
+          const day = new Date().toISOString().slice(0, 10);
+          const tlog = await getJ('token_log', {});
+          tlog[day] = tlog[day] || {};
+          for (const k of okKeys) {
+            const rec = acc[k], prev = tlog[day][k] || { updates: 0, first_pct: rec.weekly_pct ?? null };
+            const curPct = rec.weekly_pct ?? prev.weekly_pct ?? null;
+            tlog[day][k] = {
+              weekly_pct: curPct, extra_tokens: rec.extra_tokens ?? prev.extra_tokens ?? null,
+              first_pct: prev.first_pct != null ? prev.first_pct : curPct,
+              delta_pct: (curPct != null && prev.first_pct != null) ? Math.round(Math.max(0, curPct - prev.first_pct) * 10) / 10 : (curPct ?? 0),
+              updates: (prev.updates || 0) + 1, source: rec.source || prev.source || null, updated_at: new Date().toISOString(),
+            };
+          }
+          await putJ('token_log', tlog);
+        }
+        return json({ ok: true, results, accounts: pub(acc) });
+      }
       if (!sub) { // tambah akun
         const nm = String(b.name || '').trim();
         if (!validName(nm) || canonicalReserved(nm) === 'Sistem') return json({ error: 'nama akun tidak valid' }, 400);
         if (Object.keys(acc).some(k => k.toLowerCase() === nm.toLowerCase())) return json({ error: 'akun sudah ada' }, 409);
         if (Object.keys(acc).length >= 30) return json({ error: 'maksimal 30 akun' }, 400);
-        acc[nm] = { plan: '', weekly_pct: null, reset_at: null, extra_tokens: null, updated_at: null, source: null, owner: false, reader_hash: null };
+        acc[nm] = defaultRec(nm);
+        acc[nm].owner = false;
         await putJ('accounts', acc);
         return json({ ok: true, account: pub({ [nm]: acc[nm] })[0] });
       }
@@ -766,6 +1329,38 @@ export default {
         if (err) return json({ error: err }, 400);
         acc[key].source = 'manual';
         acc[key].updated_at = new Date().toISOString();
+        await putJ('accounts', acc);
+        await recordDailyTokenLog(key, acc[key]);
+        return json({ ok: true, account: pub({ [key]: acc[key] })[0] });
+      }
+      if (act === 'sync') {
+        const res = await syncOneAccount(acc, key, !!b.probe);
+        await putJ('accounts', acc);
+        if (res.ok) await recordDailyTokenLog(key, acc[key]);
+        return json({ ...res, account: pub({ [key]: acc[key] })[0] });
+      }
+      if (act === 'yolo') {
+        const next = b.enabled !== undefined ? !!b.enabled : !acc[key].yolo_mode;
+        const now = new Date().toISOString();
+        acc[key].yolo_mode = next;
+        acc[key].yolo_updated_at = now;
+        await putJ('accounts', acc);
+        const ylog = await getJ('yolo_log', []);
+        ylog.unshift({ id: newId(), account: key, action: next ? 'yolo_enabled' : 'yolo_disabled', detail: 'Yolo Mode 24/7 ' + (next ? 'diaktifkan' : 'dimatikan') + ' untuk ' + key, room: null, ts: now });
+        await putJ('yolo_log', ylog.slice(0, MAX_YOLO_LOG));
+        return json({ ok: true, account: pub({ [key]: acc[key] })[0] });
+      }
+      if (act === 'ip') {
+        const cf = request.cf || {};
+        const info = classifyIpInfo(
+          b.ip !== undefined ? b.ip : (ip === 'unknown' ? null : ip),
+          b.asn !== undefined ? b.asn : cf.asn,
+          b.org !== undefined ? b.org : cf.asOrganization,
+          b.country !== undefined ? b.country : cf.country
+        );
+        Object.assign(acc[key], info);
+        acc[key].last_seen = new Date().toISOString();
+        acc[key].online = true;
         await putJ('accounts', acc);
         return json({ ok: true, account: pub({ [key]: acc[key] })[0] });
       }
@@ -803,5 +1398,15 @@ function applyUsage(a, b) {
     if (b.extra_tokens === null || b.extra_tokens === '') a.extra_tokens = null;
     else { const n = Number(b.extra_tokens); if (!Number.isInteger(n) || n < 0 || n > 1e12) return 'token ekstra harus bilangan bulat ≥ 0'; a.extra_tokens = n; }
   }
+  if (b.ip !== undefined || b.country !== undefined || b.asn !== undefined || b.org !== undefined) {
+    const info = classifyIpInfo(
+      b.ip !== undefined ? b.ip : a.ip,
+      b.asn !== undefined ? b.asn : a.asn,
+      b.org !== undefined ? b.org : a.org,
+      b.country !== undefined ? b.country : a.country
+    );
+    Object.assign(a, info);
+  }
+  if (b.online !== undefined) a.online = !!b.online;
   return null;
 }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Muse Chat</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#111b21">
+<meta name="theme-color" content="#06090f">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -12,22 +12,24 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Muse Chat">
 <!-- Hanya boleh bicara ke origin sendiri + Supabase. Tidak ada Worker / KV. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.supabase.co; media-src 'self' https://*.supabase.co; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <style>
 
-  /* Gaya mengikuti Chat Grup Muse 2 (pola WA, tema gelap). */
+  /* Muse Hub Pro — Dark Black + Blue + Green (Mobile-First iPhone) */
   :root {
-    --wa: #00a884; --wa-d: #00a884; --accent: #25d366;
-    --bg: #0b141a; --ink: #e9edef; --mute: #8696a0; --meta: #8696a0;
-    --own: #005c4b; --other: #202c33; --card: #111b21; --line: #222d34;
-    --comp: #111b21; --input: #202c33; --sel: #202c33; --head: #202c33; --danger: #f15c6d; --link: #53bdeb;
+    --wa: #2563eb; --wa-d: #2563eb; --accent: #22c55e; --blue: #38bdf8;
+    --bg: #06090f; --ink: #f1f5f9; --mute: #94a3b8; --meta: #64748b;
+    --own: #14325c; --other: #111827; --card: #0d131f; --line: #1e293b;
+    --comp: #0a0f1a; --input: #131c2e; --sel: #162033; --head: #0b1120; --danger: #ef4444; --warn: #f59e0b; --link: #38bdf8;
+    --head-h: 58px;
     --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; background: var(--bg); }
+  /* Tanpa height:100% di body: body harus tumbuh setinggi isi agar header sticky tetap di atas saat halaman digulir. */
+  html, body { background: var(--bg); }
   body { font-family: var(--sans); color: var(--ink); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased;
     overflow-x: hidden; display: flex; flex-direction: column; min-height: 100dvh; }
   [hidden] { display: none !important; }
@@ -109,7 +111,7 @@
   .empty { padding: 40px 0; text-align: center; color: var(--mute); }
 
   /* Chat */
-  .pinbar { position: sticky; top: 0; z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
+  .pinbar { position: sticky; top: var(--head-h, 0px); z-index: 30; background: var(--head); border-bottom: 1px solid var(--line); display: flex; gap: 8px;
     align-items: center; padding: 8px 12px; font-size: 13.5px; cursor: pointer; }
   .pinbar .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chatwrap { flex: 1; padding: 10px 10px 8px; background-image: radial-gradient(rgba(255,255,255,.05) 1px, transparent 1.4px); background-size: 18px 18px; }
@@ -126,6 +128,12 @@
   .msg:not(.own) .bubble { border-top-left-radius: 4px; }
   .msg.mentioned .bubble { box-shadow: inset 3px 0 0 #53bdeb; }
   .mname { font-size: 13.5px; font-weight: 700; margin-bottom: 1px; }
+  .mfile { margin: 2px 0 4px; }
+  .mfile img, .mfile video { display: block; max-width: min(320px, 100%); max-height: 360px; border-radius: 8px; background: #0003; }
+  .mfile img { cursor: zoom-in; }
+  .mfile .fdl { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; background: #0002; color: inherit; text-decoration: none; }
+  .mfile .fdl b { overflow-wrap: anywhere; font-weight: 600; }
+  .mfile .ph { padding: 8px 10px; border-radius: 8px; background: #0002; font-size: 13px; }
   .mtxt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15.5px; line-height: 1.45; }
   .at { color: var(--link); font-weight: 700; }
   .mmeta { text-align: right; font-size: 11px; color: var(--meta); margin-top: 2px; }
@@ -180,6 +188,47 @@
   .sysmsg { align-self: center; font-size: 12.5px; color: var(--mute); background: var(--card); border: 1px solid var(--line); border-radius: 8px;
     padding: 4px 12px; margin: 6px 0; text-align: center; max-width: 92%; }
   .msg.flash .bubble { outline: 2px solid var(--accent); }
+  .pushstate { margin: 12px 0 4px; padding: 10px 12px; border-radius: 12px; font-size: 14.5px; font-weight: 600; background: var(--sel); border: 1px solid var(--line); }
+  .pushstate.on { background: #0b3b24; color: #86efac; border-color: #14532d; }
+  .pushstate.denied, .pushstate.error { background: #3b0b14; color: #fca5a5; border-color: #7a1c24; }
+  .switchrow { display: flex; gap: 10px; align-items: center; margin: 12px 0 4px; font-size: 15px; cursor: pointer; }
+  .switchrow input { width: 22px; height: 22px; flex: none; accent-color: var(--wa); }
+  .steps { margin: 4px 0 0 20px; font-size: 13.5px; color: var(--mute); }
+  /* Pro controls, badges, account cards & Yolo toggle */
+  .actbar { position: sticky; top: var(--head-h); z-index: 35; background: rgba(11,17,32,.96); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line); display: flex; gap: 6px; padding: 7px 10px; overflow-x: auto; align-items: center; }
+  .actbar button { flex: none; font-size: 12.5px; font-weight: 700; padding: 6px 11px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--sel); color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .actbar button.primary { background: var(--wa); border-color: #3b82f6; color: #fff; }
+  .actbar button.green { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.4); color: #4ade80; }
+  .actbar button.stop { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.45); color: #f87171; }
+  .actbar button.stop.paused { background: #dc2626; border-color: #ef4444; color: #fff; }
+  .pausedbar { background: rgba(239,68,68,.18); border-bottom: 1px solid rgba(239,68,68,.4); color: #fca5a5; font-size: 13px; text-align: center; padding: 7px 12px; font-weight: 600; }
+  .at { color: var(--blue); background: rgba(56,189,248,.14); padding: 0 4px; border-radius: 5px; font-weight: 700; }
+  .acc { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+  .acc .ah { display: flex; gap: 10px; align-items: center; }
+  .acc .ah .an { flex: 1; min-width: 0; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--sel); color: var(--ink); }
+  .pill.on { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.4); color: #4ade80; }
+  .pill.off { color: var(--mute); }
+  .pill.live { background: rgba(37,99,235,.2); border-color: rgba(56,189,248,.45); color: #7dd3fc; }
+  .pill.warn { background: rgba(245,158,11,.18); border-color: rgba(245,158,11,.5); color: #fbbf24; }
+  .pill.bad { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.5); color: #fca5a5; }
+  .bar { height: 9px; background: var(--sel); border-radius: 999px; overflow: hidden; margin: 10px 0 4px; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+  .bar i.warn { background: var(--warn); } .bar i.bad { background: var(--danger); }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .kv div { background: var(--sel); border-radius: 10px; padding: 8px 10px; }
+  .kv small { display: block; color: var(--mute); font-size: 11.5px; }
+  .yolo-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--sel); border: 1px solid var(--line); }
+  .switch { position: relative; width: 44px; height: 26px; border-radius: 999px; border: 1px solid var(--line); background: #1e293b; cursor: pointer; flex: none; }
+  .switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #94a3b8; transition: transform .18s; }
+  .switch.on { background: #16a34a; border-color: #22c55e; }
+  .switch.on::after { transform: translateX(18px); background: #fff; }
+  .ylog-item { border-bottom: 1px solid var(--line); padding: 8px 0; font-size: 13px; }
+  .ylog-item:last-child { border-bottom: 0; }
+  .ylog-item small { color: var(--mute); display: block; font-size: 11.5px; }
 
 </style>
 </head>
@@ -190,6 +239,7 @@
     <span class="gav" id="headAv">M</span>
     <span class="gtext"><span class="gname" id="headTitle">Muse Chat</span><span class="gsub" id="headSub">memuat…</span></span>
   </button>
+  <button class="bellbtn" id="pushBtn" type="button" aria-label="Notifikasi push" title="Notifikasi push" hidden>🔕</button>
   <button class="dots" id="dotsBtn" type="button" aria-label="Menu">⋮</button>
   <div class="menu" id="menu" hidden></div>
 </header>
@@ -274,6 +324,14 @@
 
   <!-- RUANG CHAT -->
   <section id="vRoom" hidden style="flex:1;display:flex;flex-direction:column">
+    <div class="actbar" id="roomActBar">
+      <button type="button" id="actReport">📊 Laporan</button>
+      <button type="button" id="actUpdate" class="primary">↻ UPDATE</button>
+      <button type="button" id="actBoards" class="green">📋 Papan Kerja</button>
+      <button type="button" id="actNewGroup">+ Grup</button>
+      <button type="button" id="actStop" class="stop">■ Stop</button>
+    </div>
+    <div class="pausedbar" id="pausedBar" hidden>⏸ Ruang DIHENTIKAN (Stop aktif) — auto-approve &amp; agen dijeda.</div>
     <div class="pinbar" id="pinBar" hidden><span>📌</span><span class="pt" id="pinText"></span><span class="mute" id="pinCount"></span></div>
     <div class="kickedbar" id="kickedBar" hidden>Kamu dikeluarkan dari ruang ini — minta Afis membatalkan kick.</div>
     <div class="chatwrap"><ol id="log" aria-live="polite" aria-label="Pesan"></ol></div>
@@ -281,13 +339,73 @@
       <div class="sendinfo"><span id="sendAs"></span><span class="rtstate" id="rtState"></span></div>
       <div class="composer">
         <button class="atbtn" id="atBtn" type="button" aria-label="Sebut seseorang">@</button>
+        <button class="atbtn" id="fileBtn" type="button" aria-label="Lampirkan file" title="Lampirkan gambar, video, pdf, zip (maks 10 MB)">📎</button>
+        <input type="file" id="fileIn" hidden accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,video/quicktime,application/pdf,application/zip,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov,.pdf,.zip">
         <textarea id="text" rows="1" maxlength="2000" placeholder="Tulis pesan… (@nama untuk memanggil)" aria-label="Pesan"></textarea>
         <button id="sendBtn" type="submit" aria-label="Kirim">➤</button>
         <div class="suggest" id="suggest" hidden></div>
       </div>
     </form>
   </section>
+
+  <!-- AKUN MUSE -->
+  <section id="vAccounts" class="page" hidden>
+    <div class="card">
+      <div class="row" style="margin-top:0;flex-wrap:wrap">
+        <div style="flex:1;min-width:160px">
+          <h2>Akun Muse</h2>
+          <p id="accReadySub">5 akun · memuat status…</p>
+        </div>
+        <button class="btn sm" id="accSyncBtn" type="button">↻ UPDATE Live</button>
+      </div>
+      <div class="msgline" id="accSyncMsg"></div>
+      <div class="note">Berjalan sebagai <b>plain static web</b> (tanpa Cloudflare Worker). Sinkronisasi token live memakai <code>reader/muse-usage-reader.mjs --browser --supabase</code> langsung ke Supabase RPC, atau simpan token/reader per akun di <code>localStorage</code> browser ini. IP bersifat <b>read-only</b> (tanpa VPN/proxy) dan tidak ada angka placeholder palsu.</div>
+    </div>
+    <div class="card" id="localTokCard">
+      <h3>🔑 Token Auto-Reader / LocalStorage (Tanpa Worker)</h3>
+      <p>Buat token auto-reader per akun untuk menjalankan <code>reader/muse-usage-reader.mjs --browser --supabase</code> langsung ke Supabase, atau tempel token akun di <code>localStorage</code> browser ini.</p>
+      <div class="row">
+        <select id="ltAcc" aria-label="Pilih akun"><option>Afis</option><option>Jirayut</option><option>When</option><option>Prabowo</option><option>Depin</option></select>
+        <button class="btn sm" id="ltGenBtn" type="button">Buat Reader Token</button>
+      </div>
+      <div class="row">
+        <input id="ltVal" type="password" placeholder="Tempel reader/API token untuk disimpan di localStorage browser ini">
+        <button class="btn sm ghost" id="ltSaveBtn" type="button">Simpan Lokal</button>
+      </div>
+      <div class="msgline" id="ltMsg"></div>
+      <div class="tokenbox" id="ltBox" hidden><b>Reader Token (<span id="ltName"></span>):</b><code id="ltCode"></code><div class="note">Jalankan di laptop/PC yang login Muse: <code>SUPABASE_URL=... SUPABASE_ANON_KEY=... MUSE_READER_TOKEN=... node reader/muse-usage-reader.mjs --account Nama --browser --supabase</code></div></div>
+    </div>
+    <div id="accList"></div>
+    <div class="card">
+      <h3>⚡ Log Aktivitas Yolo Mode (24/7)</h3>
+      <div id="yoloLogList"><p class="mute" style="font-size:13px">Belum ada aktivitas auto-approve.</p></div>
+    </div>
+  </section>
+
+  <!-- ATUR -->
+  <section id="vSettings" class="page" hidden>
+    <div class="card">
+      <h2 id="setMeName">Pengaturan</h2>
+      <p id="setMeRole"></p>
+    </div>
+    <div class="card">
+      <h3>Notifikasi Push &amp; PWA</h3>
+      <p>Aktifkan notifikasi push untuk pesan, @mention, dan tugas selesai (dibangun di atas PR #4).</p>
+      <div class="row"><button class="btn" id="setPushBtn" type="button">Atur Notifikasi Push 🔔</button></div>
+    </div>
+    <div class="card">
+      <h3>Pasang di iPhone (PWA)</h3>
+      <p>Buka di Safari → tombol Bagikan → <b>Tambah ke Layar Utama</b> agar terbuka layar penuh dan mendukung Web Push iOS 16.4+.</p>
+    </div>
+    <div class="card"><button class="btn danger" id="setLogoutBtn" type="button">Keluar (logout)</button></div>
+  </section>
 </main>
+
+<nav class="tabbar" id="tabbar" hidden>
+  <button type="button" data-tab="rooms" id="tabGrup"><span class="ic">💬</span>Grup</button>
+  <button type="button" data-tab="accounts" id="tabAkun"><span class="ic">⚡</span>Akun</button>
+  <button type="button" data-tab="settings" id="tabAtur"><span class="ic">⚙️</span>Atur</button>
+</nav>
 
 <div class="sheet" id="sheet" hidden><div class="sheet-card"><button class="sheet-x" id="sheetX" type="button" aria-label="Tutup">✕</button><div id="sheetBody"></div></div></div>
 <div class="actsheet" id="act" hidden><div class="actcard" id="actCard"></div></div>

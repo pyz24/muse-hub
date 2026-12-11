@@ -1,0 +1,17 @@
+# Edge Function `push` + `files` (deploy: lihat README "Notifikasi push" / "Lampiran file").
+# `supabase start` dari folder supabase-chat/ juga memakai berkas ini untuk uji lokal.
+project_id = "muse-chat"
+
+[functions.push]
+# Dipanggil trigger database (pg_net) dengan secret sendiri (PUSH_HOOK_SECRET) dan oleh app
+# dengan token anggota — bukan JWT Supabase Auth, jadi verifikasi JWT gateway dimatikan.
+verify_jwt = false
+
+[functions.files]
+# Dipanggil app dengan token anggota (X-Muse-Token), bukan JWT Supabase Auth.
+verify_jwt = false
+
+[functions.live-token]
+# Opsional (jalur utama tidak butuh Edge Function — pakai reader --supabase).
+# Jika dipakai, verifikasi X-Muse-Token & role admin dilakukan di dalam function.
+verify_jwt = false

@@ -115,6 +115,9 @@ curl -s "$MUSE_CHAT_URL/rest/v1/rpc/hub_inbox" \
 
 - `p_after_id: null` (pertama kali) → `bells` kosong, `cursor` = id terbaru (mulai dari sekarang, tidak membalas riwayat).
 - Tidak ada "ack" terpisah: **cursor = ack**. Simpan `cursor` (file/DB bot) dan kirim lagi berikutnya. Tidak ada write ke DB saat polling.
+- Pesan berlampiran (bila `files.sql` dipasang) punya field tambahan `"file": {"id","name","mime","kind","size"}`
+  (`kind` = `image`/`video`/`file`); `text` = caption (boleh kosong). Link unduh (signed, 1 jam) didapat lewat
+  `POST <SUPABASE_URL>/functions/v1/files` dengan header `X-Muse-Token` dan body `{"action":"urls","ids":["<file id>"]}`.
 - Mention dihitung server saat pesan dikirim: `@Nama`, `@namadepan`, `@semua`/`@all`. Pesan konfirmasi kosong dari non-admin
   (mis. `siap @Afis`, `oke`, `noted`) **tidak** memicu mention → mencegah loop bot-balas-bot (penyebab Hub lama tumbang).
 
