@@ -59,6 +59,7 @@ const DATACENTER_ASNS = new Set([13335, 16509, 14618, 15169, 396982, 8075, 14061
 const DATACENTER_ORG_RE = /cloudflare|amazon|aws|google\s*(cloud|llc)|microsoft|azure|digitalocean|hetzner|ovh|vultr|linode|akamai|oracle\s*cloud|alibaba|contabo|m247|datacenter|data\s*center|hosting|vps|fastly/i;
 const MUSE_ORIGIN = 'https://muse.ai';
 const FALLBACK_SUBSCRIPTION_ACTION_ID = '406cd44441421b58cea8309747129141947de9f499';
+const MAX_ACTION_SCAN_BUNDLES = 12;
 const ACTION_ID_RE = /["']([0-9a-f]{40,42})["'][^;\n]{0,120}"fetchSubscriptionAction"/;
 const ACTION_ID_REV_RE = /"fetchSubscriptionAction"[^;\n]{0,120}["']([0-9a-f]{40,42})["']/;
 const CONFIRM_WORDS = new Set(['siap', 'oke', 'ok', 'okay', 'hadir', 'aman', 'masuk', 'diterima', 'ya', 'iya',
@@ -210,24 +211,38 @@ export function extractActionIdFromScript(jsText) {
   return m ? m[1] : null;
 }
 
-export async function discoverMuseActionId(cookie, fetchImpl = fetch) {
+function parseUtcDateString(s) {
+  const cleaned = String(s || '').trim();
+  if (!cleaned) return null;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT)\b)$/i.test(cleaned);
+  const d = new Date(hasTz ? cleaned : cleaned + ' UTC');
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+export async function discoverMuseActionId(authHeaders, fetchImpl = fetch, maxBundles = MAX_ACTION_SCAN_BUNDLES) {
   try {
     const hdrs = { 'User-Agent': 'Mozilla/5.0' };
-    if (cookie) hdrs['Cookie'] = cookie;
+    if (typeof authHeaders === 'string' && authHeaders) hdrs['Cookie'] = authHeaders;
+    else if (authHeaders && typeof authHeaders === 'object') Object.assign(hdrs, authHeaders);
     const hr = await fetchImpl(MUSE_ORIGIN + '/', { headers: hdrs });
-    if (!hr.ok) return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback' };
+    if (!hr.ok) return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback', scanned: 0 };
     const html = await hr.text();
-    const scripts = [...new Set([...html.matchAll(/["'](\/_next\/static\/[^"']+\.js)["']/g)].map(m => m[1]))].slice(0, 60);
-    for (const s of scripts) {
+    const allScripts = [...new Set([...html.matchAll(/["'](\/_next\/static\/[^"']+\.js)["']/g)].map(m => m[1]))];
+    const score = s => /\/chunks\/app\//.test(s) ? 0 : /(?:webpack|polyfills|framework|main-app)/.test(s) ? 2 : 1;
+    const candidates = allScripts.sort((a, b) => score(a) - score(b)).slice(0, maxBundles);
+    let scanned = 0;
+    for (const s of candidates) {
+      scanned++;
       try {
         const sr = await fetchImpl(MUSE_ORIGIN + s, { headers: { 'User-Agent': 'Mozilla/5.0' } });
         if (!sr.ok) continue;
         const id = extractActionIdFromScript(await sr.text());
-        if (id) return { actionId: id, source: 'bundle:' + s };
+        if (id) return { actionId: id, source: 'bundle:' + s, scanned };
       } catch (e) {}
     }
+    return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback', scanned };
   } catch (e) {}
-  return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback' };
+  return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback', scanned: 0 };
 }
 
 function findSubscriptionObj(val, depth = 0) {
@@ -258,25 +273,25 @@ export function parseMuseRscSubscription(rscText) {
   if (!sub) return {};
   const out = {};
   const usage = (sub.usage && typeof sub.usage === 'object') ? sub.usage : {};
+  const normPct = n => Math.max(0, Math.min(100, Math.floor(Number(n) * 10) / 10));
   if (usage.percentUsed != null && Number.isFinite(Number(usage.percentUsed))) {
-    out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(usage.percentUsed))));
+    out.weekly_pct = normPct(usage.percentUsed);
   } else if (typeof sub.usageRowValueLabel === 'string') {
     const m = sub.usageRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
-    if (m) out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(m[1].replace(',', '.')))));
+    if (m) out.weekly_pct = normPct(m[1].replace(',', '.'));
   }
   if (typeof sub.statusSubtitle === 'string' && sub.statusSubtitle.trim()) {
     const cleaned = sub.statusSubtitle.replace(/^\s*Weekly limit resets on\s+/i, '').trim();
-    if (cleaned) {
-      out.reset_label = cleaned.slice(0, 80);
-      const d = new Date(cleaned);
-      if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
-    }
+    if (cleaned) out.reset_label = cleaned.slice(0, 80);
   }
-  if (!out.reset_at && usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
+  if (usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
     const n = Number(usage.resetsAt);
-    const ms = n > 1e12 ? n : n * 1000;
-    const d = new Date(ms);
+    const d = new Date(n > 1e12 ? n : n * 1000);
     if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
+  }
+  if (!out.reset_at && out.reset_label) {
+    const iso = parseUtcDateString(out.reset_label);
+    if (iso) out.reset_at = iso;
   }
   const plan = sub.usageRowLabel || (sub.tier && typeof sub.tier === 'object' ? sub.tier.name : sub.tier);
   if (plan != null && String(plan).trim()) out.plan = String(plan).trim().slice(0, 40);
@@ -1293,6 +1308,8 @@ export default {
       }));
       const syncOneAccount = async (acc, key, probeOnly) => {
         const cookie = env[secretEnvKey(key, 'MUSE_COOKIE')] || '';
+        const bearer = env[secretEnvKey(key, 'MUSE_TOKEN')] || '';
+        const authHdrs = cookie ? { Cookie: cookie } : (bearer ? { Authorization: 'Bearer ' + bearer } : null);
         const now = new Date().toISOString();
         acc[key].last_checked_at = now;
         try {
@@ -1303,8 +1320,8 @@ export default {
             if (cached && cached.id && cached.ts && (Date.now() - cached.ts) < 3600000) {
               actionId = cached.id;
               actionSource = cached.source || 'cache';
-            } else if (cookie) {
-              const disc = await discoverMuseActionId(cookie);
+            } else if (authHdrs) {
+              const disc = await discoverMuseActionId(authHdrs);
               actionId = disc.actionId;
               actionSource = disc.source;
               if (disc.source !== 'fallback') await putJ('cfg:muse_action_id', { id: actionId, source: actionSource, ts: Date.now() });
@@ -1318,7 +1335,7 @@ export default {
             'Next-Action': actionId,
             'User-Agent': 'Mozilla/5.0',
           };
-          if (cookie) headers['Cookie'] = cookie;
+          if (authHdrs) Object.assign(headers, authHdrs);
           const r = await fetch(MUSE_ORIGIN + '/', {
             method: 'POST',
             headers,
@@ -1327,9 +1344,9 @@ export default {
           });
           const raw = await r.text();
           acc[key].sync_http = r.status;
-          if (!cookie || r.status === 401 || r.status === 403) {
+          if (!authHdrs || r.status === 401 || r.status === 403) {
             acc[key].sync_status = 'auth_required';
-            acc[key].sync_error = 'Perlu Auth Muse (HTTP ' + r.status + ') — set secret ' + secretEnvKey(key, 'MUSE_COOKIE') + ' di env server, atau kirim lewat auto-reader lokal.';
+            acc[key].sync_error = 'Perlu Auth Muse (HTTP ' + r.status + ') — set secret ' + secretEnvKey(key, 'MUSE_COOKIE') + ' (atau ' + secretEnvKey(key, 'MUSE_TOKEN') + ') di env server, atau kirim lewat auto-reader lokal.';
             return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required', action_source: actionSource, secret_hint: secretEnvKey(key, 'MUSE_COOKIE') };
           }
           if (!r.ok) {

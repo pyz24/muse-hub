@@ -9,19 +9,30 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const MUSE_ORIGIN = 'https://muse.ai';
 const FALLBACK_ACTION_ID = '406cd44441421b58cea8309747129141947de9f499';
+const MAX_ACTION_SCAN_BUNDLES = 12;
 const ACTION_ID_RE = /["']([0-9a-f]{40,42})["'][^;\n]{0,120}"fetchSubscriptionAction"/;
 const ACTION_ID_REV_RE = /"fetchSubscriptionAction"[^;\n]{0,120}["']([0-9a-f]{40,42})["']/;
 
-async function discoverActionId(cookie: string): Promise<{ actionId: string; source: string }> {
+function parseUtcDateString(s: string): string | null {
+  const cleaned = String(s || '').trim();
+  if (!cleaned) return null;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT)\b)$/i.test(cleaned);
+  const d = new Date(hasTz ? cleaned : cleaned + ' UTC');
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+async function discoverActionId(authHdrs: Record<string, string> | null): Promise<{ actionId: string; source: string }> {
   const envId = (Deno.env.get('MUSE_ACTION_ID') || '').trim();
   if (envId) return { actionId: envId, source: 'env' };
-  if (!cookie) return { actionId: FALLBACK_ACTION_ID, source: 'fallback' };
+  if (!authHdrs) return { actionId: FALLBACK_ACTION_ID, source: 'fallback' };
   try {
-    const hr = await fetch(MUSE_ORIGIN + '/', { headers: { Cookie: cookie, 'User-Agent': 'Mozilla/5.0' } });
+    const hr = await fetch(MUSE_ORIGIN + '/', { headers: { ...authHdrs, 'User-Agent': 'Mozilla/5.0' } });
     if (!hr.ok) return { actionId: FALLBACK_ACTION_ID, source: 'fallback' };
     const html = await hr.text();
-    const scripts = [...new Set([...html.matchAll(/["'](\/_next\/static\/[^"']+\.js)["']/g)].map((m) => m[1]))].slice(0, 60);
-    for (const s of scripts) {
+    const allScripts = [...new Set([...html.matchAll(/["'](\/_next\/static\/[^"']+\.js)["']/g)].map((m) => m[1]))];
+    const score = (s: string) => /\/chunks\/app\//.test(s) ? 0 : /(?:webpack|polyfills|framework|main-app)/.test(s) ? 2 : 1;
+    const candidates = allScripts.sort((a, b) => score(a) - score(b)).slice(0, MAX_ACTION_SCAN_BUNDLES);
+    for (const s of candidates) {
       try {
         const sr = await fetch(MUSE_ORIGIN + s, { headers: { 'User-Agent': 'Mozilla/5.0' } });
         if (!sr.ok) continue;
@@ -62,24 +73,25 @@ function parseRscSubscription(rscText: string): Record<string, unknown> {
   if (!sub) return {};
   const out: Record<string, unknown> = {};
   const usage = (sub.usage && typeof sub.usage === 'object' ? sub.usage : {}) as Record<string, unknown>;
+  const normPct = (n: number | string) => Math.max(0, Math.min(100, Math.floor(Number(n) * 10) / 10));
   if (usage.percentUsed != null && Number.isFinite(Number(usage.percentUsed))) {
-    out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(usage.percentUsed))));
+    out.weekly_pct = normPct(Number(usage.percentUsed));
   } else if (typeof sub.usageRowValueLabel === 'string') {
     const m = sub.usageRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
-    if (m) out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(m[1].replace(',', '.')))));
+    if (m) out.weekly_pct = normPct(m[1].replace(',', '.'));
   }
   if (typeof sub.statusSubtitle === 'string' && sub.statusSubtitle.trim()) {
     const cleaned = sub.statusSubtitle.replace(/^\s*Weekly limit resets on\s+/i, '').trim();
-    if (cleaned) {
-      out.reset_label = cleaned.slice(0, 80);
-      const d = new Date(cleaned);
-      if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
-    }
+    if (cleaned) out.reset_label = cleaned.slice(0, 80);
   }
-  if (!out.reset_at && usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
+  if (usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
     const n = Number(usage.resetsAt);
     const d = new Date(n > 1e12 ? n : n * 1000);
     if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
+  }
+  if (!out.reset_at && typeof out.reset_label === 'string') {
+    const iso = parseUtcDateString(out.reset_label);
+    if (iso) out.reset_at = iso;
   }
   const tier = sub.tier as Record<string, unknown> | string | undefined;
   const plan = sub.usageRowLabel || (tier && typeof tier === 'object' ? tier.name : tier);
@@ -132,17 +144,21 @@ Deno.serve(async (req) => {
   for (const name of targets) {
     const envSlug = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
     const cookie = Deno.env.get('MUSE_COOKIE_' + envSlug) || '';
+    const bearer = Deno.env.get('MUSE_TOKEN_' + envSlug) || '';
+    const authHdrs: Record<string, string> | null = cookie
+      ? { Cookie: cookie }
+      : (bearer ? { Authorization: 'Bearer ' + bearer } : null);
 
     try {
-      const disc = cachedDisc || await discoverActionId(cookie);
+      const disc = cachedDisc || await discoverActionId(authHdrs);
       if (disc.source !== 'fallback') cachedDisc = disc;
       const headers: Record<string, string> = {
         Accept: 'text/x-component',
         'Content-Type': 'text/plain;charset=UTF-8',
         'Next-Action': disc.actionId,
         'User-Agent': 'Mozilla/5.0',
+        ...(authHdrs || {}),
       };
-      if (cookie) headers['Cookie'] = cookie;
 
       const r = await fetch(MUSE_ORIGIN + '/', {
         method: 'POST',
@@ -151,8 +167,8 @@ Deno.serve(async (req) => {
         redirect: 'manual',
       });
       const raw = await r.text();
-      if (!cookie || r.status === 401 || r.status === 403) {
-        const msg = `Perlu Auth Muse (HTTP ${r.status}) — set secret MUSE_COOKIE_${envSlug} di Supabase Edge Function`;
+      if (!authHdrs || r.status === 401 || r.status === 403) {
+        const msg = `Perlu Auth Muse (HTTP ${r.status}) — set secret MUSE_COOKIE_${envSlug} (atau MUSE_TOKEN_${envSlug}) di Supabase Edge Function`;
         await sb.rpc('accounts_svc_update_usage', { p_name: name, p_sync_status: 'auth_required', p_sync_http: r.status, p_sync_error: msg });
         results.push({ name, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required', action_source: disc.source });
         continue;

@@ -23,10 +23,10 @@ export const ACTION_ID_REV_RE = /"fetchSubscriptionAction"[^;\n]{0,120}["']([0-9
 
 export const PATTERNS = {
   plan: [/\bplan\s*[:\-]?\s*([A-Za-z][\w+ ]{1,30}?)(?:\s+plan)?(?=\s*(?:\n|$|·|\||,))/i, /\b(Free|Plus|Pro|Max|Team|Business|Enterprise)\s+plan\b/i],
-  weekly_pct: [/weekly[^%]{0,60}?(\d{1,3}(?:[.,]\d+)?)\s*%/i, /(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:used|terpakai)[^\n]{0,30}week/i, /(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:of\s+)?(?:weekly|mingguan)/i, /(\d{1,3}(?:[.,]\d+)?)\s*%\s*used/i],
+  weekly_pct: [/weekly(?:(?!additional|extra|bonus|topup)[^%]){0,60}?(\d{1,3}(?:[.,]\d+)?)\s*%/i, /(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:used|terpakai)[^\n]{0,30}week/i, /(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:of\s+)?(?:weekly|mingguan)/i],
   reset_at: [/resets?\s*(?:on|at|pada)?\s*[:\-]?\s*([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)/i,
              /resets?\s*(?:on|at|pada)?\s*[:\-]?\s*((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+[A-Z][a-z]{2,8}\s+\d{1,2},?\s+(?:\d{4}\s+)?(?:at\s+)?\d{1,2}:\d{2}\s*(?:AM|PM)?)/i],
-  extra_tokens: [/(?:extra|bonus|additional)\s+tokens?[^\n\d]{0,30}([\d.,]+)/i, /([\d.,]+)\s+(?:extra|bonus|additional)\s+tokens?/i],
+  extra_tokens: [/(?:extra|bonus|additional)\s+tokens?[^\n\d]{0,30}([\d.,]+)\b(?!\s*%)/i, /\b([\d.,]+)\b(?!\s*%)\s+(?:extra|bonus|additional)\s+tokens?/i],
 };
 const first = (text, list) => { for (const re of list) { const m = text.match(re); if (m) return m[1].trim(); } return null; };
 
@@ -48,6 +48,14 @@ function findSubscriptionObj(val, depth = 0) {
   return null;
 }
 
+function parseUtcDateString(s) {
+  const cleaned = String(s || '').trim();
+  if (!cleaned) return null;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT)\b)$/i.test(cleaned);
+  const d = new Date(hasTz ? cleaned : cleaned + ' UTC');
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 export function parseMuseRscSubscription(rscText) {
   const text = String(rscText || '');
   let sub = null;
@@ -63,24 +71,25 @@ export function parseMuseRscSubscription(rscText) {
   if (!sub) return {};
   const out = {};
   const usage = (sub.usage && typeof sub.usage === 'object') ? sub.usage : {};
+  const normPct = n => Math.max(0, Math.min(100, Math.floor(Number(n) * 10) / 10));
   if (usage.percentUsed != null && Number.isFinite(Number(usage.percentUsed))) {
-    out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(usage.percentUsed))));
+    out.weekly_pct = normPct(usage.percentUsed);
   } else if (typeof sub.usageRowValueLabel === 'string') {
     const m = sub.usageRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
-    if (m) out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(m[1].replace(',', '.')))));
+    if (m) out.weekly_pct = normPct(m[1].replace(',', '.'));
   }
   if (typeof sub.statusSubtitle === 'string' && sub.statusSubtitle.trim()) {
     const cleaned = sub.statusSubtitle.replace(/^\s*Weekly limit resets on\s+/i, '').trim();
-    if (cleaned) {
-      out.reset_label = cleaned.slice(0, 80);
-      const d = new Date(cleaned);
-      if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
-    }
+    if (cleaned) out.reset_label = cleaned.slice(0, 80);
   }
-  if (!out.reset_at && usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
+  if (usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
     const n = Number(usage.resetsAt);
     const d = new Date(n > 1e12 ? n : n * 1000);
     if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
+  }
+  if (!out.reset_at && out.reset_label) {
+    const iso = parseUtcDateString(out.reset_label);
+    if (iso) out.reset_at = iso;
   }
   const plan = sub.usageRowLabel || (sub.tier && typeof sub.tier === 'object' ? sub.tier.name : sub.tier);
   if (plan != null && String(plan).trim()) out.plan = String(plan).trim().slice(0, 40);
