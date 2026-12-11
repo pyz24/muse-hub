@@ -1,34 +1,103 @@
 // Supabase Edge Function: live-token
-// Server-side live token balance sync from https://muse.ai/api/usage
+// Server-side live token balance sync via Muse Next.js Server Action `fetchSubscriptionAction`
 // Secrets (ONLY in Supabase Edge Function secrets — NEVER in repo):
-//   MUSE_COOKIE_AFIS, MUSE_COOKIE_JIRAYUT, MUSE_COOKIE_WHEN, MUSE_COOKIE_PRABOWO (or MUSE_TOKEN_<NAME>)
-//   MUSE_USAGE_URL (optional, default https://muse.ai/api/usage)
+//   MUSE_COOKIE_AFIS, MUSE_COOKIE_JIRAYUT, MUSE_COOKIE_WHEN, MUSE_COOKIE_PRABOWO
+//   MUSE_ACTION_ID (optional override; otherwise extracted from /_next/static/*.js bundles with fallback)
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (auto-injected by Supabase)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
-const DEFAULT_URL = 'https://muse.ai/api/usage';
+const MUSE_ORIGIN = 'https://muse.ai';
+const FALLBACK_ACTION_ID = '406cd44441421b58cea8309747129141947de9f499';
+const ACTION_ID_RE = /["']([0-9a-f]{40,42})["'][^;\n]{0,120}"fetchSubscriptionAction"/;
+const ACTION_ID_REV_RE = /"fetchSubscriptionAction"[^;\n]{0,120}["']([0-9a-f]{40,42})["']/;
 
-function parseUsage(raw: string, contentType: string) {
-  const out: Record<string, unknown> = {};
-  if (/json/i.test(contentType) || /^\s*\{/.test(raw)) {
-    try {
-      const j = JSON.parse(raw);
-      const src = (j && typeof j === 'object' ? (j.usage || j.data || j) : {}) as Record<string, unknown>;
-      if (src.plan || src.tier) out.plan = String(src.plan || src.tier).slice(0, 40);
-      const pct = src.weekly_pct ?? src.weekly_percent ?? src.usage_pct ?? src.used_percent;
-      if (pct != null && Number.isFinite(Number(pct))) out.weekly_pct = Math.max(0, Math.min(100, Number(pct)));
-      const reset = src.reset_at ?? src.resets_at;
-      if (reset) { const d = new Date(String(reset)); if (!isNaN(d.getTime())) out.reset_at = d.toISOString(); }
-      const extra = src.extra_tokens ?? src.remaining_tokens ?? src.tokens_remaining ?? src.credits;
-      if (extra != null && Number.isFinite(Number(extra)) && Number(extra) >= 0) out.extra_tokens = Math.round(Number(extra));
-      return out;
-    } catch { /* fall through */ }
+async function discoverActionId(cookie: string): Promise<{ actionId: string; source: string }> {
+  const envId = (Deno.env.get('MUSE_ACTION_ID') || '').trim();
+  if (envId) return { actionId: envId, source: 'env' };
+  if (!cookie) return { actionId: FALLBACK_ACTION_ID, source: 'fallback' };
+  try {
+    const hr = await fetch(MUSE_ORIGIN + '/', { headers: { Cookie: cookie, 'User-Agent': 'Mozilla/5.0' } });
+    if (!hr.ok) return { actionId: FALLBACK_ACTION_ID, source: 'fallback' };
+    const html = await hr.text();
+    const scripts = [...new Set([...html.matchAll(/["'](\/_next\/static\/[^"']+\.js)["']/g)].map((m) => m[1]))].slice(0, 60);
+    for (const s of scripts) {
+      try {
+        const sr = await fetch(MUSE_ORIGIN + s, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (!sr.ok) continue;
+        const js = await sr.text();
+        if (!js.includes('fetchSubscriptionAction')) continue;
+        const m = js.match(ACTION_ID_RE) || js.match(ACTION_ID_REV_RE);
+        if (m) return { actionId: m[1], source: 'bundle:' + s };
+      } catch { /* ignore chunk fetch error */ }
+    }
+  } catch { /* fallback */ }
+  return { actionId: FALLBACK_ACTION_ID, source: 'fallback' };
+}
+
+function findSubscription(val: unknown, depth = 0): Record<string, unknown> | null {
+  if (!val || typeof val !== 'object' || depth > 5) return null;
+  const obj = val as Record<string, unknown>;
+  if (obj.subscription && typeof obj.subscription === 'object') return obj.subscription as Record<string, unknown>;
+  for (const v of Object.values(obj)) {
+    if (v && typeof v === 'object') {
+      const hit = findSubscription(v, depth + 1);
+      if (hit) return hit;
+    }
   }
-  const mPct = raw.match(/weekly[^%]{0,60}?(\d{1,3}(?:[.,]\d+)?)\s*%/i);
-  if (mPct) out.weekly_pct = Number(mPct[1].replace(',', '.'));
-  const mExtra = raw.match(/(?:extra|remaining|bonus)\s+tokens?[^\n\d]{0,30}([\d.,]+)/i);
-  if (mExtra) out.extra_tokens = Math.round(Number(mExtra[1].replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.')));
+  return null;
+}
+
+function parseRscSubscription(rscText: string): Record<string, unknown> {
+  let sub: Record<string, unknown> | null = null;
+  for (const line of String(rscText || '').split(/\r?\n/)) {
+    if (!line.includes('subscription')) continue;
+    const idx = line.indexOf('{');
+    if (idx < 0) continue;
+    try {
+      const hit = findSubscription(JSON.parse(line.slice(idx)));
+      if (hit) { sub = hit; break; }
+    } catch { /* continue */ }
+  }
+  if (!sub) return {};
+  const out: Record<string, unknown> = {};
+  const usage = (sub.usage && typeof sub.usage === 'object' ? sub.usage : {}) as Record<string, unknown>;
+  if (usage.percentUsed != null && Number.isFinite(Number(usage.percentUsed))) {
+    out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(usage.percentUsed))));
+  } else if (typeof sub.usageRowValueLabel === 'string') {
+    const m = sub.usageRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
+    if (m) out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(m[1].replace(',', '.')))));
+  }
+  if (typeof sub.statusSubtitle === 'string' && sub.statusSubtitle.trim()) {
+    const cleaned = sub.statusSubtitle.replace(/^\s*Weekly limit resets on\s+/i, '').trim();
+    if (cleaned) {
+      out.reset_label = cleaned.slice(0, 80);
+      const d = new Date(cleaned);
+      if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
+    }
+  }
+  if (!out.reset_at && usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
+    const n = Number(usage.resetsAt);
+    const d = new Date(n > 1e12 ? n : n * 1000);
+    if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
+  }
+  const tier = sub.tier as Record<string, unknown> | string | undefined;
+  const plan = sub.usageRowLabel || (tier && typeof tier === 'object' ? tier.name : tier);
+  if (plan != null && String(plan).trim()) out.plan = String(plan).trim().slice(0, 40);
+  if (sub.topupTotal != null || sub.topupBalance != null || sub.topupRowLabel != null) out.additional_permanent = true;
+  if (sub.topupBalance != null && Number.isFinite(Number(sub.topupBalance)) && Number(sub.topupBalance) >= 0) {
+    out.extra_tokens = Math.round(Number(sub.topupBalance));
+  }
+  if (typeof sub.topupRowValueLabel === 'string') {
+    const mPct = sub.topupRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
+    if (mPct) out.extra_pct = Math.max(0, Math.min(100, Math.round(Number(mPct[1].replace(',', '.')))));
+  }
+  if (out.extra_pct == null && sub.topupTotal != null && sub.topupBalance != null) {
+    const tot = Number(sub.topupTotal), bal = Number(sub.topupBalance);
+    if (Number.isFinite(tot) && tot > 0 && Number.isFinite(bal)) {
+      out.extra_pct = Math.max(0, Math.min(100, Math.round((1 - bal / tot) * 100)));
+    }
+  }
   return out;
 }
 
@@ -56,33 +125,49 @@ Deno.serve(async (req) => {
   if (meErr || !me || !me.admin) return Response.json({ error: 'Hanya admin (Afis)' }, { status: 403, headers: cors });
 
   const account = String(body.account || '').trim();
-  const targetUrl = Deno.env.get('MUSE_USAGE_URL') || DEFAULT_URL;
   const targets = account ? [account] : ['Afis', 'Jirayut', 'When', 'Prabowo', 'Depin'];
 
   const results = [];
+  let cachedDisc: { actionId: string; source: string } | null = null;
   for (const name of targets) {
     const envSlug = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
     const cookie = Deno.env.get('MUSE_COOKIE_' + envSlug) || '';
-    const bearer = Deno.env.get('MUSE_TOKEN_' + envSlug) || '';
-    const headers: Record<string, string> = { Accept: 'application/json, text/html;q=0.9', 'User-Agent': 'MuseHub-EdgeSync/1' };
-    if (cookie) headers['Cookie'] = cookie;
-    else if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
 
     try {
-      const r = await fetch(targetUrl, { method: 'GET', headers });
+      const disc = cachedDisc || await discoverActionId(cookie);
+      if (disc.source !== 'fallback') cachedDisc = disc;
+      const headers: Record<string, string> = {
+        Accept: 'text/x-component',
+        'Content-Type': 'text/plain;charset=UTF-8',
+        'Next-Action': disc.actionId,
+        'User-Agent': 'Mozilla/5.0',
+      };
+      if (cookie) headers['Cookie'] = cookie;
+
+      const r = await fetch(MUSE_ORIGIN + '/', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify([{ includeAgreement: false }]),
+        redirect: 'manual',
+      });
       const raw = await r.text();
-      if (r.status === 401 || r.status === 403) {
-        const msg = `HTTP ${r.status} dari Muse — set secret MUSE_COOKIE_${envSlug} di Supabase Edge Function`;
+      if (!cookie || r.status === 401 || r.status === 403) {
+        const msg = `Perlu Auth Muse (HTTP ${r.status}) — set secret MUSE_COOKIE_${envSlug} di Supabase Edge Function`;
         await sb.rpc('accounts_svc_update_usage', { p_name: name, p_sync_status: 'auth_required', p_sync_http: r.status, p_sync_error: msg });
-        results.push({ name, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required' });
+        results.push({ name, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required', action_source: disc.source });
         continue;
       }
       if (!r.ok) {
         await sb.rpc('accounts_svc_update_usage', { p_name: name, p_sync_status: 'error', p_sync_http: r.status, p_sync_error: `HTTP ${r.status}` });
-        results.push({ name, ok: false, reachable: true, http_status: r.status, sync_status: 'error' });
+        results.push({ name, ok: false, reachable: true, http_status: r.status, sync_status: 'error', action_source: disc.source });
         continue;
       }
-      const parsed = parseUsage(raw, r.headers.get('Content-Type') || '');
+      const parsed = parseRscSubscription(raw);
+      if (!Object.keys(parsed).length) {
+        await sb.rpc('accounts_svc_update_usage', { p_name: name, p_sync_status: 'error', p_sync_http: r.status, p_sync_error: 'Objek subscription tidak ditemukan di respons RSC' });
+        results.push({ name, ok: false, reachable: true, http_status: r.status, sync_status: 'error', action_source: disc.source });
+        continue;
+      }
       await sb.rpc('accounts_svc_update_usage', {
         p_name: name,
         p_plan: (parsed.plan as string) ?? null,
@@ -94,7 +179,7 @@ Deno.serve(async (req) => {
         p_sync_http: r.status,
         p_sync_error: null,
       });
-      results.push({ name, ok: true, reachable: true, http_status: r.status, sync_status: 'ok', parsed });
+      results.push({ name, ok: true, reachable: true, http_status: r.status, sync_status: 'ok', action_source: disc.source, parsed });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       await sb.rpc('accounts_svc_update_usage', { p_name: name, p_sync_status: 'error', p_sync_http: 0, p_sync_error: msg });

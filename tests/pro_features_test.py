@@ -38,10 +38,10 @@ st, j = call('POST', '/api/admin/afis-token', secret=VARS['MUSE_SECRET'])
 ADMIN = j.get('token')
 check('bootstrap admin token', st == 200 and ADMIN, j)
 
-# 1. LIVE TOKEN — real reachability probe to https://muse.ai/api/usage (no fake numbers!)
+# 1. LIVE TOKEN — real reachability probe to https://muse.ai/ Server Action (no fake numbers!)
 st, j = call('POST', '/api/accounts/Afis/sync', {'probe': True}, token=ADMIN)
-check('live sync probe ke https://muse.ai/api/usage terjangkau (HTTP 401 auth_required, tanpa angka palsu)',
-      st == 200 and j.get('reachable') is True and j.get('http_status') == 401 and j.get('sync_status') == 'auth_required'
+check('live sync probe ke Server Action muse.ai terjangkau (HTTP 401/403 auth_required, tanpa angka palsu)',
+      st == 200 and j.get('reachable') is True and j.get('http_status') in (401, 403) and j.get('sync_status') == 'auth_required'
       and j.get('account', {}).get('weekly_pct') is None and j.get('account', {}).get('extra_tokens') is None, j)
 
 # Reader-token live push + IP telemetry
