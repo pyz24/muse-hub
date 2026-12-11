@@ -57,7 +57,11 @@ const TASK_STATUS_ALIAS = { queued: 'baru', running: 'dikerjakan', done: 'selesa
 const TASK_BOARDS = ['stok-konten', 'microstock', 'umum'];
 const DATACENTER_ASNS = new Set([13335, 16509, 14618, 15169, 396982, 8075, 14061, 24940, 16276, 20473, 63949, 31898, 45102, 9009, 51167, 54113, 20940]);
 const DATACENTER_ORG_RE = /cloudflare|amazon|aws|google\s*(cloud|llc)|microsoft|azure|digitalocean|hetzner|ovh|vultr|linode|akamai|oracle\s*cloud|alibaba|contabo|m247|datacenter|data\s*center|hosting|vps|fastly/i;
-const DEFAULT_MUSE_USAGE_URL = 'https://muse.ai/api/usage';
+const MUSE_ORIGIN = 'https://muse.ai';
+const FALLBACK_SUBSCRIPTION_ACTION_ID = '406cd44441421b58cea8309747129141947de9f499';
+const MAX_ACTION_SCAN_BUNDLES = 12;
+const ACTION_ID_RE = /["']([0-9a-f]{40,42})["'][^;\n]{0,120}"fetchSubscriptionAction"/;
+const ACTION_ID_REV_RE = /"fetchSubscriptionAction"[^;\n]{0,120}["']([0-9a-f]{40,42})["']/;
 const CONFIRM_WORDS = new Set(['siap', 'oke', 'ok', 'okay', 'hadir', 'aman', 'masuk', 'diterima', 'ya', 'iya',
   'baik', 'beres', 'noted', 'mantap', 'sip', 'thanks', 'makasih', 'terima', 'kasih']);
 
@@ -201,17 +205,131 @@ export function classifyIpInfo(ip, asn, org, country) {
   };
 }
 
-export function parseMuseUsagePayload(rawText, contentType) {
-  const out = {};
-  if (/json/i.test(contentType || '') || /^\s*\{/.test(rawText || '')) {
+export function extractActionIdFromScript(jsText) {
+  if (!jsText || !jsText.includes('fetchSubscriptionAction')) return null;
+  const m = jsText.match(ACTION_ID_RE) || jsText.match(ACTION_ID_REV_RE);
+  return m ? m[1] : null;
+}
+
+function parseUtcDateString(s) {
+  const cleaned = String(s || '').trim();
+  if (!cleaned) return null;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT)\b)$/i.test(cleaned);
+  const d = new Date(hasTz ? cleaned : cleaned + ' UTC');
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+export async function discoverMuseActionId(authHeaders, fetchImpl = fetch, maxBundles = MAX_ACTION_SCAN_BUNDLES) {
+  try {
+    const hdrs = { 'User-Agent': 'Mozilla/5.0' };
+    if (typeof authHeaders === 'string' && authHeaders) hdrs['Cookie'] = authHeaders;
+    else if (authHeaders && typeof authHeaders === 'object') Object.assign(hdrs, authHeaders);
+    const hr = await fetchImpl(MUSE_ORIGIN + '/', { headers: hdrs });
+    if (!hr.ok) return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback', scanned: 0 };
+    const html = await hr.text();
+    const allScripts = [...new Set([...html.matchAll(/["'](\/_next\/static\/[^"']+\.js)["']/g)].map(m => m[1]))];
+    const score = s => /\/chunks\/app\//.test(s) ? 0 : /(?:webpack|polyfills|framework|main-app)/.test(s) ? 2 : 1;
+    const candidates = allScripts.sort((a, b) => score(a) - score(b)).slice(0, maxBundles);
+    let scanned = 0;
+    for (const s of candidates) {
+      scanned++;
+      try {
+        const sr = await fetchImpl(MUSE_ORIGIN + s, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (!sr.ok) continue;
+        const id = extractActionIdFromScript(await sr.text());
+        if (id) return { actionId: id, source: 'bundle:' + s, scanned };
+      } catch (e) {}
+    }
+    return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback', scanned };
+  } catch (e) {}
+  return { actionId: FALLBACK_SUBSCRIPTION_ACTION_ID, source: 'fallback', scanned: 0 };
+}
+
+function findSubscriptionObj(val, depth = 0) {
+  if (!val || typeof val !== 'object' || depth > 5) return null;
+  if (val.subscription && typeof val.subscription === 'object') return val.subscription;
+  for (const v of Object.values(val)) {
+    if (v && typeof v === 'object') {
+      const hit = findSubscriptionObj(v, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+export function parseMuseRscSubscription(rscText) {
+  const text = String(rscText || '');
+  let sub = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes('subscription')) continue;
+    const idx = line.indexOf('{');
+    if (idx < 0) continue;
     try {
-      const j = JSON.parse(rawText);
+      const parsed = JSON.parse(line.slice(idx));
+      const hit = findSubscriptionObj(parsed);
+      if (hit) { sub = hit; break; }
+    } catch (e) {}
+  }
+  if (!sub) return {};
+  const out = {};
+  const usage = (sub.usage && typeof sub.usage === 'object') ? sub.usage : {};
+  const normPct = n => Math.max(0, Math.min(100, Math.floor(Number(n) * 10) / 10));
+  if (usage.percentUsed != null && Number.isFinite(Number(usage.percentUsed))) {
+    out.weekly_pct = normPct(usage.percentUsed);
+  } else if (typeof sub.usageRowValueLabel === 'string') {
+    const m = sub.usageRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
+    if (m) out.weekly_pct = normPct(m[1].replace(',', '.'));
+  }
+  if (typeof sub.statusSubtitle === 'string' && sub.statusSubtitle.trim()) {
+    const cleaned = sub.statusSubtitle.replace(/^\s*Weekly limit resets on\s+/i, '').trim();
+    if (cleaned) out.reset_label = cleaned.slice(0, 80);
+  }
+  if (usage.resetsAt != null && Number.isFinite(Number(usage.resetsAt))) {
+    const n = Number(usage.resetsAt);
+    const d = new Date(n > 1e12 ? n : n * 1000);
+    if (!isNaN(d.getTime())) out.reset_at = d.toISOString();
+  }
+  if (!out.reset_at && out.reset_label) {
+    const iso = parseUtcDateString(out.reset_label);
+    if (iso) out.reset_at = iso;
+  }
+  const plan = sub.usageRowLabel || (sub.tier && typeof sub.tier === 'object' ? sub.tier.name : sub.tier);
+  if (plan != null && String(plan).trim()) out.plan = String(plan).trim().slice(0, 40);
+
+  const hasTopup = sub.topupTotal != null || sub.topupBalance != null || sub.topupRowLabel != null;
+  if (hasTopup) out.additional_permanent = true;
+  if (sub.topupBalance != null && Number.isFinite(Number(sub.topupBalance)) && Number(sub.topupBalance) >= 0) {
+    out.extra_tokens = Math.round(Number(sub.topupBalance));
+  }
+  if (typeof sub.topupRowValueLabel === 'string') {
+    const mPct = sub.topupRowValueLabel.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
+    if (mPct) out.extra_pct = Math.max(0, Math.min(100, Math.round(Number(mPct[1].replace(',', '.')))));
+  }
+  if (out.extra_pct == null && sub.topupTotal != null && sub.topupBalance != null) {
+    const tot = Number(sub.topupTotal), bal = Number(sub.topupBalance);
+    if (Number.isFinite(tot) && tot > 0 && Number.isFinite(bal)) {
+      out.extra_pct = Math.max(0, Math.min(100, Math.round((1 - bal / tot) * 100)));
+    }
+  }
+  return out;
+}
+
+export function parseMuseUsagePayload(rawText, contentType) {
+  const text = String(rawText || '');
+  if (/text\/x-component/i.test(contentType || '') || text.includes('"subscription"')) {
+    const rsc = parseMuseRscSubscription(text);
+    if (Object.keys(rsc).length) return rsc;
+  }
+  const out = {};
+  if (/json/i.test(contentType || '') || /^\s*\{/.test(text)) {
+    try {
+      const j = JSON.parse(text);
       const src = (j && typeof j === 'object' ? (j.usage || j.data || j) : {}) || {};
-      const plan = src.plan || src.tier || src.subscription_plan;
+      const plan = src.plan || (src.tier && typeof src.tier === 'object' ? src.tier.name : src.tier) || src.subscription_plan;
       if (plan != null && String(plan).trim()) out.plan = String(plan).trim().slice(0, 40);
-      const pct = src.weekly_pct ?? src.weekly_percent ?? src.usage_pct ?? src.used_percent ?? src.percent_used;
+      const pct = src.weekly_pct ?? src.weekly_percent ?? src.usage_pct ?? src.used_percent ?? src.percent_used ?? src.percentUsed;
       if (pct != null && Number.isFinite(Number(pct))) out.weekly_pct = Math.max(0, Math.min(100, Math.round(Number(pct) * 10) / 10));
-      const reset = src.reset_at ?? src.resets_at ?? src.next_reset;
+      const reset = src.reset_at ?? src.resets_at ?? src.resetsAt ?? src.next_reset;
       if (reset) { const d = new Date(String(reset)); if (!isNaN(d.getTime())) out.reset_at = d.toISOString(); }
       const extra = src.extra_tokens ?? src.remaining_tokens ?? src.tokens_remaining ?? src.credits ?? src.balance;
       if (extra != null && Number.isFinite(Number(extra)) && Number(extra) >= 0) out.extra_tokens = Math.round(Number(extra));
@@ -1191,34 +1309,56 @@ export default {
       const syncOneAccount = async (acc, key, probeOnly) => {
         const cookie = env[secretEnvKey(key, 'MUSE_COOKIE')] || '';
         const bearer = env[secretEnvKey(key, 'MUSE_TOKEN')] || '';
-        const targetUrl = String(env.MUSE_USAGE_URL || DEFAULT_MUSE_USAGE_URL).trim();
+        const authHdrs = cookie ? { Cookie: cookie } : (bearer ? { Authorization: 'Bearer ' + bearer } : null);
         const now = new Date().toISOString();
         acc[key].last_checked_at = now;
-        const headers = { 'Accept': 'application/json, text/html;q=0.9', 'User-Agent': 'MuseHub-LiveSync/2' };
-        if (cookie) headers['Cookie'] = cookie;
-        else if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
-        else if (!probeOnly) {
-          // Tetap lakukan probe ringan ke sumber asli untuk verifikasi keterjangkauan
-        }
         try {
-          const r = await fetch(targetUrl, { method: 'GET', headers });
+          let actionId = String(env.MUSE_ACTION_ID || '').trim();
+          let actionSource = actionId ? 'env' : 'fallback';
+          if (!actionId) {
+            const cached = await getJ('cfg:muse_action_id', null);
+            if (cached && cached.id && cached.ts && (Date.now() - cached.ts) < 3600000) {
+              actionId = cached.id;
+              actionSource = cached.source || 'cache';
+            } else if (authHdrs) {
+              const disc = await discoverMuseActionId(authHdrs);
+              actionId = disc.actionId;
+              actionSource = disc.source;
+              if (disc.source !== 'fallback') await putJ('cfg:muse_action_id', { id: actionId, source: actionSource, ts: Date.now() });
+            } else {
+              actionId = FALLBACK_SUBSCRIPTION_ACTION_ID;
+            }
+          }
+          const headers = {
+            'Accept': 'text/x-component',
+            'Content-Type': 'text/plain;charset=UTF-8',
+            'Next-Action': actionId,
+            'User-Agent': 'Mozilla/5.0',
+          };
+          if (authHdrs) Object.assign(headers, authHdrs);
+          const r = await fetch(MUSE_ORIGIN + '/', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify([{ includeAgreement: false }]),
+            redirect: 'manual',
+          });
           const raw = await r.text();
           acc[key].sync_http = r.status;
-          if (r.status === 401 || r.status === 403) {
+          if (!authHdrs || r.status === 401 || r.status === 403) {
             acc[key].sync_status = 'auth_required';
-            acc[key].sync_error = 'Muse mengembalikan HTTP ' + r.status + ' — set secret ' + secretEnvKey(key, 'MUSE_COOKIE') + ' (atau ' + secretEnvKey(key, 'MUSE_TOKEN') + ') di env server, atau kirim lewat auto-reader lokal.';
-            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required', secret_hint: secretEnvKey(key, 'MUSE_COOKIE') };
+            acc[key].sync_error = 'Perlu Auth Muse (HTTP ' + r.status + ') — set secret ' + secretEnvKey(key, 'MUSE_COOKIE') + ' (atau ' + secretEnvKey(key, 'MUSE_TOKEN') + ') di env server, atau kirim lewat auto-reader lokal.';
+            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'auth_required', action_source: actionSource, secret_hint: secretEnvKey(key, 'MUSE_COOKIE') };
           }
           if (!r.ok) {
             acc[key].sync_status = 'error';
-            acc[key].sync_error = 'HTTP ' + r.status + ' dari ' + targetUrl;
-            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'error' };
+            acc[key].sync_error = 'HTTP ' + r.status + ' dari Server Action fetchSubscriptionAction';
+            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'error', action_source: actionSource };
           }
           const parsed = parseMuseUsagePayload(raw, r.headers.get('Content-Type') || '');
           if (!Object.keys(parsed).length) {
             acc[key].sync_status = 'error';
-            acc[key].sync_error = 'Respons 200 tetapi tidak ada field token/kuota yang terbaca';
-            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'error' };
+            acc[key].sync_error = 'Respons 200 tetapi objek subscription tidak ditemukan di RSC (Action ID mungkin perlu diperbarui)';
+            return { name: key, ok: false, reachable: true, http_status: r.status, sync_status: 'error', action_source: actionSource };
           }
           applyUsage(acc[key], parsed);
           acc[key].source = 'live';
@@ -1227,11 +1367,11 @@ export default {
           acc[key].online = true;
           acc[key].last_seen = now;
           acc[key].updated_at = now;
-          return { name: key, ok: true, reachable: true, http_status: r.status, sync_status: 'ok', parsed };
+          return { name: key, ok: true, reachable: true, http_status: r.status, sync_status: 'ok', action_source: actionSource, parsed };
         } catch (e) {
           acc[key].sync_status = 'error';
           acc[key].sync_http = 0;
-          acc[key].sync_error = 'Gagal menghubungi ' + targetUrl + ': ' + (e && e.message || 'network error');
+          acc[key].sync_error = 'Gagal menghubungi muse.ai: ' + (e && e.message || 'network error');
           return { name: key, ok: false, reachable: false, http_status: 0, sync_status: 'error', error: acc[key].sync_error };
         }
       };
