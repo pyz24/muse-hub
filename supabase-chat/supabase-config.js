@@ -6,5 +6,5 @@ window.MUSE_CHAT_CONFIG = {
   SUPABASE_ANON_KEY: 'sb_publishable_DNvdwVukSzWMjLNwLyPJEQ_72bgbd8z',
   // Kunci PUBLIK VAPID untuk notifikasi push (private key-nya hanya di secret Edge Function `push`).
   // Kosongkan ('') untuk menyembunyikan fitur push.
-  VAPID_PUBLIC_KEY: 'BHzDje5pDpiF-l37fC3jXyAQ7O3yUmn5xOBB1J8ZYZcymGb-nrEqdRX_b9ddDfuYVQL3GfjHHz7qYOsavJvQ7SE',
+  VAPID_PUBLIC_KEY: 'BOoApWk_Wnu3yeXKNHGr7jJKGOPJKJL5RSglvsnonEFwjx26fwzo5xPGWlYE6JkrsLcP7stbdwhHiki6aKPUFGY',
 };
