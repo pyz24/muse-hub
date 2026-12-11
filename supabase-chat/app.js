@@ -1026,9 +1026,29 @@
     toast('Yolo Mode ' + nm + ' diperbarui');
   });
   if ($('accSyncBtn')) $('accSyncBtn').onclick = async () => {
-    line('accSyncMsg', 'Memuat saldo terbaru dari Supabase (tanpa Worker)…');
+    line('accSyncMsg', 'Menyinkronkan saldo live…');
+    if (store.admin && LIVE_FN && store.token) {
+      try {
+        const r = await fetch(LIVE_FN, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Muse-Token': store.token },
+          body: JSON.stringify({ action: 'sync-all' }),
+        });
+        if (r.ok) {
+          const j = await r.json().catch(() => ({}));
+          await loadProAccounts();
+          const res = Array.isArray(j.results) ? j.results : [];
+          const okN = res.filter(x => x.ok).length;
+          const authN = res.filter(x => x.status === 'auth_required').length;
+          line('accSyncMsg', okN > 0
+            ? ('Sync live selesai: ' + okN + '/' + res.length + ' akun terbarui.')
+            : ('Sync dipicu (' + authN + ' butuh auth Muse). Alternatif tanpa Edge Function: jalankan reader --supabase.'), okN > 0 ? 'ok' : '');
+          return;
+        }
+      } catch (e) {}
+    }
     await loadProAccounts();
-    line('accSyncMsg', 'Diperbarui dari Supabase. Untuk dorong angka live baru, jalankan reader/muse-usage-reader.mjs --browser --supabase.', 'ok');
+    line('accSyncMsg', 'Diperbarui dari Supabase. Untuk dorong angka live baru, jalankan reader/muse-usage-reader.mjs --browser --supabase atau deploy Edge Function live-token.', 'ok');
   };
   if ($('ltGenBtn')) $('ltGenBtn').onclick = async () => {
     const nm = $('ltAcc').value;

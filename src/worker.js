@@ -448,20 +448,57 @@ export default {
       return json({ ok: true, ...info, colo: cf.colo || null, checked_at: new Date().toISOString() });
     }
 
-    // ============ FILE DOWNLOAD (VIDEO / IMAGE / DOC) ============
+    // ============ FILE DOWNLOAD (VIDEO / IMAGE / DOC) — SIGNED URL ============
+    async function getFileSignKey() {
+      const envKey = String(env.FILE_SIGN_SECRET || env.RELAY_HMAC_SECRET || env.MUSE_SECRET || '').trim();
+      if (envKey) return envKey;
+      let k = await KV.get('cfg:file_sign_key');
+      if (!k) {
+        k = randHex(32);
+        await KV.put('cfg:file_sign_key', k);
+      }
+      return k;
+    }
+    async function hmacFileSig(fid, roomId, exp) {
+      const keyStr = await getFileSignKey();
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(keyStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(fid + ':' + roomId + ':' + exp));
+      return [...new Uint8Array(sigBuf)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    async function signFileUrl(fid, roomId) {
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const sig = await hmacFileSig(fid, roomId, exp);
+      return '/api/files/' + encodeURIComponent(fid) + '?exp=' + exp + '&sig=' + sig;
+    }
+    async function signMsgList(list, roomId) {
+      return Promise.all(list.map(async m => {
+        if (!m || !m.file || !m.file.id) return m;
+        return { ...m, file: { ...m.file, url: await signFileUrl(m.file.id, roomId) } };
+      }));
+    }
+
     if (M === 'GET' && seg[1] === 'files' && seg[2]) {
       const fid = seg[2];
-      const tokQ = url.searchParams.get('tok') || '';
-      let who = await whoAmI();
-      if (!who && tokQ) {
-        const m = await members();
-        for (const [name, v] of Object.entries(m)) if (v && v.token && safeEq(tokQ, v.token)) { who = name; break; }
-      }
-      if (!who) return json({ error: 'butuh token anggota' }, 403);
       const meta = await getJ('filemeta:' + fid, null);
       if (!meta) return json({ error: 'file tidak ditemukan' }, 404);
-      const rm = await loadRoom(meta.room);
-      if (!rm || isKicked(rm, who) || !inRoom(rm, who)) return json({ error: 'bukan anggota ruang' }, 403);
+      const expQ = url.searchParams.get('exp') || '';
+      const sigQ = url.searchParams.get('sig') || '';
+      let authorized = false;
+      if (expQ && sigQ) {
+        const expNum = Number(expQ);
+        if (Number.isFinite(expNum) && expNum >= Math.floor(Date.now() / 1000)) {
+          const expected = await hmacFileSig(fid, meta.room, expNum);
+          if (safeEq(sigQ, expected)) authorized = true;
+        }
+      }
+      if (!authorized) {
+        const who = await whoAmI();
+        if (who) {
+          const rm = await loadRoom(meta.room);
+          if (rm && !isKicked(rm, who) && inRoom(rm, who)) authorized = true;
+        }
+      }
+      if (!authorized) return json({ error: 'signed URL kedaluwarsa atau butuh token anggota' }, 403);
       const bin = await KV.get('filebin:' + fid, 'arrayBuffer');
       if (!bin) return json({ error: 'isi file tidak ditemukan' }, 404);
       const dl = url.searchParams.get('dl') === '1';
@@ -737,7 +774,7 @@ export default {
           if (after) { const i = all.findIndex(x => x.id === after); start = i >= 0 ? i + 1 : start; }
           const messages = all.slice(start);
           const cursor = all.length ? all[all.length - 1].id : '';
-          if (action === 'messages') return json({ messages, cursor });
+          if (action === 'messages') return json({ messages: await signMsgList(messages, room.id), cursor });
           if (action === 'members') return json({ members: memberList(room, await loadMeta(room.id)) });
           if (action === 'pins') return json({ pins: await getJ('pins:' + room.id, []) });
           if (action === 'tasks') return json({ tasks: await getJ('tasks:' + room.id, []) });
@@ -776,19 +813,21 @@ export default {
           if (action === 'gallery') {
             const arch = await getJ('archive:' + room.id, null);
             const pool = (arch && arch.length >= all.length) ? arch : all;
-            const items = pool.filter(m => m.file && m.file.url).map(m => ({
+            const rawItems = pool.filter(m => m.file && m.file.id).reverse();
+            const items = await Promise.all(rawItems.map(async m => ({
               msg_id: m.id, from: m.from, ts: m.ts, caption: m.text, ...m.file,
+              url: await signFileUrl(m.file.id, room.id),
               kind: (m.file.mime || '').startsWith('video/') ? 'video' : (m.file.mime || '').startsWith('image/') ? 'image' : 'file',
-            })).reverse();
+            })));
             return json({ ok: true, room: room.id, count: items.length, items });
           }
           // state = semua sekaligus (satu request per putaran poll ±5 dtk)
-          const [pins, tasks, meta, accRaw] = await Promise.all([getJ('pins:' + room.id, []), getJ('tasks:' + room.id, []), loadMeta(room.id), getJ('accounts', null)]);
+          const [pins, tasks, meta, accRaw, signedMsgs] = await Promise.all([getJ('pins:' + room.id, []), getJ('tasks:' + room.id, []), loadMeta(room.id), getJ('accounts', null), signMsgList(messages, room.id)]);
           const accVals = accRaw ? Object.values(accRaw) : DEFAULT_ACCOUNTS.map(n => ({ weekly_pct: null, online: false }));
           const totalAcc = accVals.length;
           const readyAcc = room.paused ? 0 : accVals.filter(a => (a.weekly_pct == null || a.weekly_pct < 100) && a.sync_status !== 'error').length;
           return json({ room: roomPublic(room, meta), members: memberList(room, meta), readiness: { total: totalAcc, ready: readyAcc, paused: !!room.paused },
-            me: who, admin: who === 'Afis', messages, cursor, pins, tasks,
+            me: who, admin: who === 'Afis', messages: signedMsgs, cursor, pins, tasks,
             kicked: who === 'Afis' ? room.kicked : undefined, invite: url.origin + '/invite/' + room.id });
         }
 
@@ -957,7 +996,8 @@ export default {
           const msg = { id: newId(), from: who, text, ts: new Date().toISOString(), mentions,
             file: { id: fid, name, mime: realMime, size: bytes.length, url: '/api/files/' + fid } };
           await pushMsg(room, msg);
-          return json({ ok: true, message: msg });
+          const signedUrl = await signFileUrl(fid, room.id);
+          return json({ ok: true, message: { ...msg, file: { ...msg.file, url: signedUrl } } });
         }
       }
       return json({ error: 'tidak ditemukan' }, 404);

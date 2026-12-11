@@ -832,8 +832,8 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
       const cls = 'msg' + (own ? ' own' : '') + (m._p ? (m._p.failed ? ' failed' : ' pending') : '') + (mentioned ? ' mentioned' : '');
       let mediaHtml = '';
       if (m.file && m.file.url) {
-        const furl = m.file.url + (auth && auth.token ? '?tok=' + encodeURIComponent(auth.token) : '');
-        const dlUrl = m.file.url + '?dl=1' + (auth && auth.token ? '&tok=' + encodeURIComponent(auth.token) : '');
+        const furl = m.file.url;
+        const dlUrl = furl + (furl.includes('?') ? '&dl=1' : '?dl=1');
         const sz = m.file.size ? ' (' + (m.file.size > 1048576 ? (m.file.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(m.file.size / 1024)) + ' KB') + ')' : '';
         if ((m.file.mime || '').startsWith('video/')) {
           mediaHtml = '<div class="media-box"><video controls playsinline preload="metadata" src="' + esc(furl) + '"></video><div class="file-row"><span class="fn">🎬 ' + esc(m.file.name) + esc(sz) + '</span><a class="dl" href="' + esc(dlUrl) + '" download="' + esc(m.file.name) + '">Unduh</a></div></div>';
@@ -985,8 +985,8 @@ if ('serviceWorker' in navigator) window.addEventListener('load', function () { 
   function renderGallery() {
     const list = galFilter === 'all' ? galItems : galItems.filter(x => x.kind === galFilter);
     $('galleryList').innerHTML = list.length ? list.map(f => {
-      const furl = f.url + (auth && auth.token ? '?tok=' + encodeURIComponent(auth.token) : '');
-      const dlUrl = f.url + '?dl=1' + (auth && auth.token ? '&tok=' + encodeURIComponent(auth.token) : '');
+      const furl = f.url;
+      const dlUrl = furl + (furl.includes('?') ? '&dl=1' : '?dl=1');
       const prev = f.kind === 'video' ? '<video controls playsinline preload="metadata" src="' + esc(furl) + '"></video>'
         : f.kind === 'image' ? '<img src="' + esc(furl) + '" alt="' + esc(f.name) + '" loading="lazy">' : '';
       return '<div class="media-box" style="margin-bottom:10px">' + prev + '<div class="file-row"><span class="fn">' + esc(f.name) + ' · <small class="mute">' + esc(f.from) + '</small></span><a class="dl" href="' + esc(dlUrl) + '" download="' + esc(f.name) + '">Unduh</a></div></div>';

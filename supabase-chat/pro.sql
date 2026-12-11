@@ -268,8 +268,13 @@ declare m hub.members := hub._auth(p_token);
 begin
   if not hub._can_access(m, p_room_id) then perform hub._fail(403, 'tidak bisa mengakses ruang'); end if;
   return jsonb_build_object('items', coalesce((
-    select jsonb_agg(jsonb_build_object('msg_id', msg.id, 'from', msg.sender, 'ts', msg.created_at, 'caption', msg.text, 'file_id', msg.file_id) order by msg.id desc)
-    from hub.messages msg where msg.room_id = p_room_id and msg.file_id is not null
+    select jsonb_agg(jsonb_build_object(
+      'msg_id', msg.id, 'from', msg.sender, 'ts', msg.created_at, 'caption', msg.text,
+      'file_id', f.id, 'name', f.name, 'mime', f.mime, 'kind', f.kind, 'size', f.size
+    ) order by msg.id desc)
+    from hub.files f
+    join hub.messages msg on msg.id = f.message_id
+    where f.room_id = p_room_id and f.status = 'ready'
   ), '[]'::jsonb));
 end $$;
 

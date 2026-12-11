@@ -108,9 +108,12 @@ st, j = call('POST', '/api/rooms/%s/upload' % RID, {'name': 'thumb.png', 'mime':
 check('upload gambar valid (magic bytes PNG)', st == 200 and j['message']['file']['mime'] == 'image/png', j)
 st, j = call('POST', '/api/rooms/%s/upload' % RID, {'name': 'clip.mp4', 'mime': 'video/mp4', 'data_base64': base64.b64encode(mp4_hdr).decode(), 'caption': 'video stok'}, token=ADMIN)
 VID_URL = j.get('message', {}).get('file', {}).get('url', '')
-check('upload video MP4 valid', st == 200 and j['message']['file']['mime'] == 'video/mp4' and VID_URL.startswith('/api/files/'), j)
-st, b, hd = call('GET', VID_URL + '?dl=1', token=ADMIN, raw=True)
-check('unduh video dari /api/files/:id', st == 200 and b == mp4_hdr and 'attachment' in hd.get('Content-Disposition', ''), (st, hd))
+check('upload video MP4 valid + signed URL (tanpa ?tok=)', st == 200 and j['message']['file']['mime'] == 'video/mp4' and VID_URL.startswith('/api/files/') and 'exp=' in VID_URL and 'sig=' in VID_URL and 'tok=' not in VID_URL, j)
+st, b, hd = call('GET', VID_URL + '&dl=1', raw=True)
+check('unduh video via signed URL tanpa header token login', st == 200 and b == mp4_hdr and 'attachment' in hd.get('Content-Disposition', ''), (st, hd))
+base_vid = VID_URL.split('?')[0]
+st_tok, _, _ = call('GET', base_vid + '?tok=' + ADMIN, raw=True)
+check('query ?tok= ditolak 403 (token login tidak berlaku di URL)', st_tok == 403, st_tok)
 st, j = call('POST', '/api/rooms/%s/upload' % RID, {'name': 'evil.png', 'mime': 'image/png', 'data_base64': base64.b64encode(b'<script>alert(1)</script>').decode()}, token=ADMIN)
 check('file palsu (.png isi HTML/script) ditolak 400', st == 400, (st, j))
 
